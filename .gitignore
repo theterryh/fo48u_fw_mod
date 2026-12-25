@@ -3,4 +3,6 @@
 *.zip
 # Someone else's post; link to it instead
 reddit_post.txt
+# Built by utility/build.ps1
+dist/
 __pycache__/

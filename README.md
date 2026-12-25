@@ -27,13 +27,13 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in two independent parts:
 
 Requirements: Windows, an AMD graphics card with its driver installed, and the FO48U connected directly to that card. It uses AMD's driver interface (`atiadlxx.dll`), so it does not work on NVIDIA or Intel graphics. It only talks to a display that identifies itself as an FO48U.
 
-Prebuilt programs are in `utility/`. To build them yourself with the C# compiler included in Windows:
+Build it with the C# compiler included in Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File utility\build.ps1
 ```
 
-The programs are `FO48U-Control.exe` (a window with sliders, status and APCS/AOCS buttons) and `fo48uctl.exe` (command line):
+This creates two programs in `dist/`: `FO48U-Control.exe` (a window with sliders, status and APCS/AOCS buttons) and `fo48uctl.exe` (command line):
 
 ```
 fo48uctl status                 panel hours, APCS/AOCS run counts and due flags, brightness
@@ -107,7 +107,7 @@ The byte-level changes are listed in [`patched/`](patched/).
 ```
 python tools/test_patches.py F08.bin                             # brightness, prompt, asc
 python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
-python tools/test_utility.py F08.bin utility/fo48uctl.exe        # utility packets
+python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
 ```
 
 These run the real firmware code in the emulator, comparing stock with patched behaviour or feeding it the utility's packets. The emulator has no peripherals or interrupts, and calls that touch hardware are replaced with stand-ins. Passing shows the logic does what was intended, not that it works on a monitor.
@@ -168,7 +168,7 @@ Writes. **These start a cycle immediately, with no confirmation:**
 
 | Path | Purpose |
 |---|---|
-| `utility/` | Utility programs, source (`Core.cs`, `Cli.cs`, `Gui.cs`) and build script |
+| `utility/` | Utility source (`Core.cs`, `Cli.cs`, `Gui.cs`) and build script, which outputs to `dist/` |
 | `tools/patch_f08.py` | Patcher |
 | `tools/dis51.py`, `tools/analyze.py` | Banked 8051 disassembler; full listing with cross-references (`analyze.py F08.bin outdir`) |
 | `tools/emu51.py` | 8051 emulator used by the tests |
