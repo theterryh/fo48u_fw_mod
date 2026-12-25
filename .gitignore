@@ -1,0 +1,6 @@
+# Vendor firmware, original or patched: not ours to redistribute. Build patched images with tools/patch_f08.py.
+*.bin
+*.zip
+# Someone else's post; link to it instead
+reddit_post.txt
+__pycache__/

@@ -1,0 +1,180 @@
+# AORUS FO48U firmware patches and control utility
+
+Unofficial work on the Gigabyte AORUS FO48U monitor, in two independent parts:
+
+1. **A small Windows utility** that controls the monitor over the video cable. No firmware change needed.
+2. **Experimental patches for firmware F08** that fix HDR brightness resets, soften the static-image dimming, correct a panel-protection prompt, and run APCS when the monitor goes to sleep.
+
+> [!WARNING]
+> **No patched image has ever been flashed to a monitor.** The patches have only been tested in an 8051 emulator. It is not known whether the monitor accepts a modified image, and there is no known way to recover from a failed flash. Flashing one could permanently brick your monitor. Not affiliated with or endorsed by Gigabyte.
+
+## Status
+
+| Part | Tested on a real FO48U | Tested in the emulator |
+|---|---|---|
+| Utility: reading status, brightness, contrast, volume | Yes, on one monitor | Status replies |
+| Utility: changing brightness, contrast, volume | No | Only the packet bytes were checked |
+| Utility: starting APCS / AOCS | No | Yes: the stock firmware accepts the command and queues the cycle |
+| Firmware patches | **No** | Yes |
+
+## Terms
+
+- **APCS**: the short panel-protection cycle. Due after 4 hours of use since the last run.
+- **AOCS**: the long cycle, due at multiples of 1500 hours. The firmware says it takes about an hour.
+- **ASC**: dims the screen when the picture is static.
+
+## Control utility
+
+Requirements: Windows, an AMD graphics card with its driver installed, and the FO48U connected directly to that card. It uses AMD's driver interface (`atiadlxx.dll`), so it does not work on NVIDIA or Intel graphics. It only talks to a display that identifies itself as an FO48U.
+
+Prebuilt programs are in `utility/`. To build them yourself with the C# compiler included in Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File utility\build.ps1
+```
+
+The programs are `FO48U-Control.exe` (a window with sliders, status and APCS/AOCS buttons) and `fo48uctl.exe` (command line):
+
+```
+fo48uctl status                 panel hours, APCS/AOCS run counts and due flags, brightness
+fo48uctl brightness [0-100]     show or set; also contrast, volume
+fo48uctl get HH                 read a standard DDC/CI code (hex)
+fo48uctl vget HH                read a vendor E0 subcommand (hex)
+fo48uctl apcs | aocs            start a cycle (asks first)
+fo48uctl packet ...             print the bytes of a command without sending it
+```
+
+Do not unplug or switch off the monitor while APCS or AOCS is running. Running AOCS more often than needed may wear the panel.
+
+On stock firmware, brightness set over DDC/CI while in HDR is lost when the menu opens or the monitor wakes. That is the bug the `brightness` patch addresses.
+
+## Firmware patches
+
+| Name | Stock F08 | Patched |
+|---|---|---|
+| `brightness` | DDC/CI brightness (VCP 10h) always reads and writes the SDR value, even in HDR | Uses the HDR value while HDR is active |
+| `prompt` | The "Please turn off the power for panel protection" message also appears if the stored last-run hour is ahead of the hour counter, because the subtraction wraps around | Message appears only after a real 36 hours without APCS |
+| `asc` | After 5 / 10 minutes, dims to 50% / 30% of your setting in SDR, or 70% / 50% in HDR. Screensaver at 15 minutes | Steps at 10 / 20 minutes, screensaver at 30. SDR uses the milder 70% / 50%. Never dims below 30, or below your own setting if that is lower |
+| `sleepapcs` | A due APCS runs only when you press the power button. On signal loss the monitor sleeps and leaves it pending | On signal loss, a due APCS runs first, then the monitor sleeps |
+
+The `prompt` patch fixes one confirmed fault in the code. Whether it is the cause of the prompt some owners see straight after APCS has not been confirmed.
+
+### Effects of `sleepapcs`
+
+- If you wake the PC during APCS, the screen stays dark until it finishes, about 5 minutes 20 seconds at most. By the code, the power button cancels it and the monitor turns back on about 3 seconds later.
+- Any signal loss long enough to put the monitor to sleep can start it, including a slow reboot or an unplugged cable.
+- If the cycle is interrupted, APCS stays due and is tried again at the next sleep.
+- AOCS is not started this way. Neither is APCS when software puts the monitor to sleep with a DDC/CI power command.
+
+### Building a patched image
+
+You need Python 3 (no packages) and your own copy of F08. Firmware is not included in this repository. The patcher accepts only this exact file:
+
+```
+FO48U_MP_F08_20221115_r9120_SIDEKICK_USE.bin   (2,031,616 bytes)
+MD5     d4324c6c88abea48b1ee896f7e14ee9f
+SHA-256 3dd2e95afce675d3b299dc29bffa1bf43aaee5efdad12d88a562442804bfdf5f
+```
+
+With that file saved as `F08.bin`:
+
+```
+python tools/patch_f08.py F08.bin sleep-only.bin --only sleepapcs
+python tools/patch_f08.py F08.bin all.bin --only brightness,prompt,asc,sleepapcs
+```
+
+Without `--only`, it applies `brightness,prompt,asc`. The dimming is adjustable with `--asc-minutes 10,20,30` and `--asc-floor 30`. The tool checks the original bytes before changing them, prints every change, and will not overwrite an existing file.
+
+Expected SHA-256 of the results with default dimming settings:
+
+| `--only` | SHA-256 | Bytes changed |
+|---|---|---|
+| `brightness` | `c5824cfb883100523b8912e12bf409857bb98935ffacca5a886184c4d1c279e3` | 34 |
+| `sleepapcs` | `3b26a630096c3a8a2eff3b87f0c96a01001393c9cf0137d7e082763ea1f012ac` | 63 |
+| `brightness,prompt,asc` | `8ea66d2291314d5bcf2cf89fed8015844a0e1e4d472097c7c46c5ee956560aa0` | 102 |
+| `brightness,prompt,asc,sleepapcs` | `3441dfd70081132a6e6375cf0ab806be1ba0c4e607f8ae4fc169521539ebf52f` | 165 |
+
+The byte-level changes are listed in [`patched/`](patched/).
+
+### Unknown before flashing
+
+- Whether the monitor checks its firmware image at startup or during an update, and would reject a modified one.
+- Whether a failed flash can be recovered without replacing the main board.
+- Whether the real panel wakes correctly after APCS followed by sleep.
+
+## Tests
+
+```
+python tools/test_patches.py F08.bin                             # brightness, prompt, asc
+python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
+python tools/test_utility.py F08.bin utility/fo48uctl.exe        # utility packets
+```
+
+These run the real firmware code in the emulator, comparing stock with patched behaviour or feeding it the utility's packets. The emulator has no peripherals or interrupts, and calls that touch hardware are replaced with stand-ins. Passing shows the logic does what was intended, not that it works on a monitor.
+
+## Technical notes
+
+All of this comes from F08. Other versions may differ.
+
+### Image layout
+
+Realtek scaler with banked 8051 code: 31 banks of 64 KiB, where file offset = bank × 0x10000 + address. Code is in banks 00-13 (hex), and addresses 0000-536B are the same in each of them. Calls between banks go through small stubs in that shared area. Addresses below are written `bank:address`.
+
+### Key addresses
+
+| Address | Meaning |
+|---|---|
+| `D127` / `D13B` | SDR / HDR brightness |
+| `D12D` | bit 0 APCS due, bit 1 AOCS due |
+| `D12E-D12F` | panel hour of the last run |
+| `D130-D131` / `D132-D133` | APCS / AOCS run counts |
+| `D13D-D13E` | panel hours |
+| `D8F9` | power state: high half current, low half requested (1 off, 2 on, 3 sleep) |
+| `12:7BEF` / `12:8566` | standard DDC/CI set / get |
+| `0C:539D` | vendor E0 commands |
+| `0D:C236` | static-image dimming |
+| `0D:CA0B` | minute tick: hour counter, 4-hour and 1500-hour checks |
+| `13:64A9` | 36-hour prompt |
+| `12:9091` | event handler, including APCS (event 1E) and sleep on signal loss (event 06) |
+
+### Vendor DDC/CI commands
+
+Reads, sent to I2C address 6E:
+
+```
+51 83 01 E0 <sub> <checksum>
+```
+
+The checksum is the XOR of 6E and all preceding bytes. The reply is 11 bytes, and its checksum is the XOR of 50 and all preceding bytes:
+
+```
+6E 88 02 00 E0 <sub> <max hi> <max lo> <value hi> <value lo> <checksum>
+```
+
+| Sub | Value |
+|---|---|
+| `7F` | panel hours |
+| `80` / `81` | APCS due / run count |
+| `82` / `83` | AOCS due / run count |
+
+Writes. **These start a cycle immediately, with no confirmation:**
+
+```
+51 85 03 E0 80 00 02 DB     start APCS
+51 85 03 E0 82 00 02 D9     start AOCS
+```
+
+## Repository contents
+
+| Path | Purpose |
+|---|---|
+| `utility/` | Utility programs, source (`Core.cs`, `Cli.cs`, `Gui.cs`) and build script |
+| `tools/patch_f08.py` | Patcher |
+| `tools/dis51.py`, `tools/analyze.py` | Banked 8051 disassembler; full listing with cross-references (`analyze.py F08.bin outdir`) |
+| `tools/emu51.py` | 8051 emulator used by the tests |
+| `tools/test_*.py` | Tests |
+| `patched/*.txt` | Byte-level change lists |
+
+## Credits
+
+This started from a Reddit post, "Reverse-engineering the AORUS FO48U firmware", which mapped the image layout, the panel-protection timers and the SDR/HDR brightness split, and listed the fixes owners wanted. The analysis, patches, utility and this README were produced with Claude Code (AI).

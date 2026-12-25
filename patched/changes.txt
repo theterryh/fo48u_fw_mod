@@ -1,0 +1,13 @@
+brightness 12:7E0F (file 0x127E0F)  12d1594003744bf090cfdde0ff7e0002f068 -> 12297a90cfdde0ff7e00400302f06802f885
+brightness 12:7DC4 (file 0x127DC4)  8056 -> 8055
+brightness 12:8657 (file 0x128657)  90d127e0fb7a00 -> 12297a02fef400
+brightness 12:FEF4 (file 0x12FEF4)  ffffffffffffffffffffff -> 90d127500390d13b028666
+prompt     13:64BE (file 0x1364BE)  c3ef9424ee940050030265ac -> 4017ef9424ee9400400f0000
+asc        0D:C2BC (file 0x0DC2BC)  940f -> 941e
+asc        0D:C2EC (file 0x0DC2EC)  640a -> 6414
+asc        0D:C324 (file 0x0DC324)  6405 -> 640a
+asc        0D:C313 (file 0x0DC313)  7b9a7a997999783e -> 7b007a007900783f
+asc        0D:C338 (file 0x0DC338)  500712c11c7433800790d12712c11fe4 -> 500512c11c800690d12712c11f743300
+asc        0D:C3DE (file 0x0DC3DE)  122a04 -> 02fedb
+asc        0D:FEDB (file 0x0DFEDB)  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff -> c00712facbd00790d127500390d13be0b41e004002741ecfc39f40022fff7e00022a04
+sha256 8ea66d2291314d5bcf2cf89fed8015844a0e1e4d472097c7c46c5ee956560aa0
