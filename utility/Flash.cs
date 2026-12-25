@@ -43,14 +43,15 @@ public static class Guard
         if (resume) return "The monitor does not answer over USB, as expected after an interrupted flash. The backup match will identify it.";
         throw new IspException("The USB device did not say which monitor it is, so it is not safe to continue. Nothing was changed.\r\nMake sure the FO48U is switched on.");
     }
-    // The connected monitor must be the one the backup came from. The last bank is not part of the firmware, so it is not compared.
-    // After an interrupted flash only the lower half can still match.
-    public static void SameMonitor(Isp isp, byte[] backup, bool resume)
+    // The connected monitor must be the one the backup came from. Only the first 2 MB is compared: flashing never
+    // changes it, so one backup stays valid whatever firmware is installed. Its last bank holds this monitor's own data
+    // (serial number etc.), and is compared in small pieces because a CRC-8 misses 1 difference in 256.
+    public static void SameMonitor(Isp isp, byte[] backup)
     {
-        for (int b = 0; b < (resume ? Isp.UserBase : Isp.UserBase + Isp.UserBanks); b++)
-            for (int s = 0; s < Isp.Bank; s += 0x4000)
-                if (isp.Crc(b * Isp.Bank + s, 0x4000) != Isp.Crc8(backup, b * Isp.Bank + s, 0x4000))
-                    throw new IspException("The monitor's flash differs from the backup at bank " + b.ToString("X2") + ". Make a new backup of this monitor first.");
+        for (int b = 0; b < Isp.UserBase; b++)
+            for (int s = 0, n = b == Isp.UserBase - 1 ? 0x400 : 0x4000; s < Isp.Bank; s += n)
+                if (isp.Crc(b * Isp.Bank + s, n) != Isp.Crc8(backup, b * Isp.Bank + s, n))
+                    throw new IspException("The monitor's flash differs from the backup at bank " + b.ToString("X2") + ". Use a backup made from this monitor.");
     }
 }
 
@@ -138,7 +139,7 @@ Use a second screen for flash. A failed flash may permanently brick the monitor.
                     }
                     else
                     {
-                        Say("Comparing the monitor with the backup..."); Guard.SameMonitor(isp, bak, resume);
+                        Say("Comparing the monitor with the backup..."); Guard.SameMonitor(isp, bak);
                         Say("Writing " + name); writing = true;
                         isp.Flash(img, delegate(int n) { Say(n + " / " + Isp.UserBanks + " banks written and checked"); });
                         writing = false; Say("Finished. Every bank matches the file.");

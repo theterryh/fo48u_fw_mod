@@ -140,7 +140,7 @@ static class FlashTest
         {
             Chip c = New(old); byte[] before = (byte[])c.Flash.Clone(); var i = Open(c); i.Enter();
             var all = new byte[0x400000]; for (int b = 0; b < 64; b++) Array.Copy(i.ReadBank(b), 0, all, b << 16, 65536);
-            Guard.Backup(all); Guard.SameMonitor(i, all, false); i.Restart();
+            Guard.Backup(all); Guard.SameMonitor(i, all); i.Restart();
             Ok(Same(all, 0, before) && Same(c.Flash, 0, before) && c.Erases + c.Pages == 0 && c.Locked && c.Restarted, "backup is exact and writes nothing");
             i.Flash(mod, delegate { });
             Ok(Same(c.Flash, 0x200000, mod) && c.Locked, "flash with extra checks");
@@ -153,11 +153,15 @@ static class FlashTest
         {
             Chip c = New(old); byte[] bak = (byte[])c.Flash.Clone(); c.FailAfterPages = 2000; var i = Open(c); i.Enter();
             bool t = Throws(delegate { i.Flash(mod, delegate { }); }); c.FailAfterPages = -1; var j = Open(c); 
-            bool other = Throws(delegate { j.Enter(); Guard.SameMonitor(j, bak, false); }); Guard.SameMonitor(j, bak, true);
+            j.Enter(); Guard.SameMonitor(j, bak);
             // a reconnect may leave half a page in the chip's buffer; the simulator clears it
             typeof(Chip).GetField("buf", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(c, new List<byte>());
-            j.Flash(stock, delegate { }); Ok(t && other && Same(c.Flash, 0x200000, stock), "unplugged midway, then resumed with stock");
-            c.Flash[5] ^= 1; Ok(Throws(delegate { Guard.SameMonitor(j, bak, true); }), "backup from another monitor refused");
+            j.Flash(stock, delegate { }); Ok(t && Same(c.Flash, 0x200000, stock), "unplugged midway, then resumed with stock");
+            j.Flash(mod, delegate { }); int wrote = c.Erases + c.Pages; Guard.SameMonitor(j, bak);
+            Ok(Same(c.Flash, 0x200000, mod) && c.Erases + c.Pages == wrote, "backup still accepted after flashing another image");
+            c.Flash[5] ^= 1; bool boot = Throws(delegate { Guard.SameMonitor(j, bak); }); c.Flash[5] ^= 1;
+            bool serial = true; foreach (int at in new[] { 0x1F0000, 0x1F004D, 0x1F8000, 0x1FFFFF }) { c.Flash[at] ^= 1; serial &= Throws(delegate { Guard.SameMonitor(j, bak); }); c.Flash[at] ^= 1; }
+            Guard.SameMonitor(j, bak); Ok(boot && serial, "backup from another monitor refused");
         }
         {
             Chip c = New(old); Ok(Guard.Model(Open(c), false).Contains("is an FO48U") && c.Asked == 1 && !c.Isp && c.Trace.Count == 0, "model read over USB, without entering programming mode");

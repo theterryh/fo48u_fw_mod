@@ -118,7 +118,7 @@ fo48uflash flash  NEW.bin --backup my-monitor.bin
 
 `usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, then `backup`. Do not share the backup file: it contains your monitor's serial number and possibly other data unique to it. Test flashing with stock F08 before trying a patched image.
 
-`flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the backup matches the connected monitor. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
+`flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the first 2 MB of the backup matches the connected monitor. Flashing never changes that part, so one backup keeps working whatever firmware is installed. The backup is there for safety: `fo48uflash` cannot write it back, and to return to stock you flash the stock F08 file. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
 
 What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07). Gigabyte's standalone FO48U updater, `FWUPD`, has a separate build of that library; reading its code shows the same sequence and the same mode (type 2):
 
