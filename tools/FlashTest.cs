@@ -56,8 +56,23 @@ class Chip : IReports
     }
     public void Send(byte[] b)
     {
+        if (b[9] == 0x6E) { Ddc(b); return; }
         if (b[1] != 0x40 || b[9] != 0x94 || b[11] != 0x80) throw new Exception("bad report");
         if (b[2] == 0xC6) WriteReg(b.Skip(65).Take(b[7]).ToArray()); else if (b[2] == 0xD6 && b[10] == 1) reply = ReadReg(b[3], b[7]); else throw new Exception("bad report");
+    }
+    // The monitor's normal command channel, answering as F06 and F08 do in the emulator (tools/test_model.py)
+    public string Model = "FO48U"; public byte Checksum = 0; public bool BadReply = false; public int Asked = 0;
+    void Ddc(byte[] b)
+    {
+        if (b[1] != 0x40 || b[11] != 0x80 || b[7] != 36) throw new Exception("bad report");
+        if (b[2] == 0xC6)
+        {
+            Asked++; if (BitConverter.ToString(b, 65, 5) != "51-83-01-E0-5E" || b[70] != 0x6D && b[70] != 0x03) throw new Exception("bad model request");
+            reply = new byte[36]; if (Model == null || Checksum != 0 && b[70] != Checksum) return;
+            var r = new List<byte> { 0x6E, (byte)(0x85 + Model.Length), 2, 0, 0xE0, 0x5E, 0xFF }; r.AddRange(System.Text.Encoding.ASCII.GetBytes(Model));
+            r.Add(r.Aggregate((byte)0x50, (x, y) => (byte)(x ^ y))); if (BadReply) r[8] ^= 1; r.CopyTo(reply);
+        }
+        else if (b[2] != 0xD6 || b[3] != 0x51 || b[10] != 1) throw new Exception("bad report");
     }
     public byte[] Receive() { var o = new byte[193]; Array.Copy(reply, 0, o, 1, reply.Length); return o; }
     public void Dispose() { }
@@ -69,7 +84,7 @@ static class FlashTest
     static void Ok(bool c, string n) { Console.WriteLine((c ? "ok   " : "FAIL ") + n); if (!c) bad++; }
     static bool Throws(Action a) { try { a(); return false; } catch (IspException) { return true; } }
     static Chip New(byte[] user) { var c = new Chip(); new Random(1).NextBytes(c.Flash); Array.Copy(user, 0, c.Flash, 0x200000, user.Length); return c; }
-    static Isp Open(Chip c) { return new Isp(c) { PollDelay = 0 }; }
+    static Isp Open(Chip c) { return new Isp(c) { PollDelay = 0, ReplyDelay = 0 }; }
     static bool Same(byte[] f, int at, byte[] d) { for (int i = 0; i < d.Length; i++) if (f[at + i] != d[i]) return false; return true; }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibraryW(string n);
@@ -109,7 +124,7 @@ static class FlashTest
     {
         string stockPath = Path.GetFullPath(a[0]); byte[] stock = File.ReadAllBytes(stockPath), mod = (byte[])stock.Clone(); mod[0x12915B] ^= 1; mod[0x12FF00] = 0;
         byte[] old = (byte[])stock.Clone(); for (int i = 0; i < 5000; i++) old[i * 300] ^= 0x55;
-        if (a.Length > 1)
+        if (a.Length > 1 && a[1] != "-")
         {
             Chip v = New(old), m = New(old); uint r = RunVendor(a[1], v, stockPath);
             var isp = Open(m); isp.ExtraVerify = false; isp.Enter(); isp.Flash(stock, delegate { }); isp.Restart();
@@ -141,10 +156,19 @@ static class FlashTest
             j.Flash(stock, delegate { }); Ok(t && other && Same(c.Flash, 0x200000, stock), "unplugged midway, then resumed with stock");
             c.Flash[5] ^= 1; Ok(Throws(delegate { Guard.SameMonitor(j, bak, true); }), "backup from another monitor refused");
         }
+        {
+            Chip c = New(old); Ok(Guard.Model(Open(c), false).Contains("is an FO48U") && c.Asked == 1 && !c.Isp && c.Trace.Count == 0, "model read over USB, without entering programming mode");
+            c.Checksum = 0x03; Ok(Guard.Model(Open(c), false).Contains("is an FO48U"), "standard checksum tried as well"); c.Checksum = 0;
+            c.Model = "M32U"; Ok(Throws(delegate { Guard.Model(Open(c), false); }) && Throws(delegate { Guard.Model(Open(c), true); }), "another model refused, also with --resume");
+            c.Model = "FO48U2"; Ok(Throws(delegate { Guard.Model(Open(c), false); }), "similar name refused");
+            c.Model = null; Ok(Throws(delegate { Guard.Model(Open(c), false); }) && Guard.Model(Open(c), true).Contains("does not answer"), "no answer: refused, except with --resume");
+            c.Model = "FO48U"; c.BadReply = true; Ok(Throws(delegate { Guard.Model(Open(c), false); }), "damaged reply refused");
+            Ok(!c.Isp && c.Trace.Count == 0, "no refusal touched the chip");
+        }
         Ok(Guard.Image(stock, null) == "stock F08", "stock accepted"); Ok(Throws(delegate { Guard.Image(mod, null); }), "unknown image refused");
         Ok(Guard.Image(mod, Guard.Sha(mod)) != null, "unknown image accepted with its full hash"); Ok(Throws(delegate { Guard.Image(new byte[0x1F0000], Guard.Sha(new byte[0x1F0000])); }), "non-FO48U file refused");
         Ok(Throws(delegate { Guard.Backup(new byte[0x400000]); }), "empty backup refused");
-        for (int k = 2; k < a.Length; k++) Ok(!Guard.Image(File.ReadAllBytes(a[k]), null).StartsWith("unlisted"), "listed: " + Path.GetFileName(a[k]));
+        for (int k = 2; k < a.Length; k++) Ok(!Guard.Image(File.ReadAllBytes(a[k]), null).StartsWith("unlisted"), "listed: " + Path.GetFileName(a[k]) + " = " + Guard.Image(File.ReadAllBytes(a[k]), null));
         Console.WriteLine(bad == 0 ? "ALL PASSED" : bad + " FAILED"); return bad;
     }
 }

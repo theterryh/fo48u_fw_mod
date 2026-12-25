@@ -100,7 +100,7 @@ public class Isp
     const byte Slave = 0x94;
     const int DataOffset = 0x40 + 1, Page = 256, Chunk = 64, Sub = 0x1000;
     readonly IReports usb;
-    public int PollDelay = 2;
+    public int PollDelay = 2, ReplyDelay = 150;
     public bool ExtraVerify = true;     // tests turn this off to compare with the vendor's exact traffic
     public byte[] Id;
 
@@ -112,16 +112,18 @@ public class Isp
     }
 
     // ---- register access: I2C to slave 0x94, tunnelled through HID reports ----
-    void Write(params byte[] data)
+    void Write(params byte[] data) { WriteTo(Slave, data); }
+    void WriteTo(byte slave, byte[] data)
     {
         var r = new byte[usb.OutLength];
-        r[1] = 0x40; r[2] = 0xC6; r[7] = (byte)data.Length; r[9] = Slave; r[11] = 0x80;
+        r[1] = 0x40; r[2] = 0xC6; r[7] = (byte)data.Length; r[9] = slave; r[11] = 0x80;
         Array.Copy(data, 0, r, DataOffset, data.Length); usb.Send(r);
     }
-    byte[] Read(byte reg, int n)
+    byte[] Read(byte reg, int n) { return ReadFrom(Slave, reg, n); }
+    byte[] ReadFrom(byte slave, byte reg, int n)
     {
         var r = new byte[usb.OutLength];
-        r[1] = 0x40; r[2] = 0xD6; r[3] = reg; r[7] = (byte)n; r[9] = Slave; r[10] = 1; r[11] = 0x80;
+        r[1] = 0x40; r[2] = 0xD6; r[3] = reg; r[7] = (byte)n; r[9] = slave; r[10] = 1; r[11] = 0x80;
         usb.Send(r); byte[] a = usb.Receive(); var o = new byte[n]; Array.Copy(a, 1, o, 0, n); return o;
     }
     byte Read(byte reg) { return Read(reg, 1)[0]; }
@@ -131,6 +133,32 @@ public class Isp
         return false;
     }
     void Need(bool ok, string what) { if (!ok) throw new IspException("Timed out: " + what + "."); }
+
+    // ---- identification ----
+    // Ordinary DDC/CI read of the model name (E0 5E), as Gigabyte's FWUPD does it. Does not disturb the monitor.
+    // Returns null if there is no valid answer.
+    public string Model()
+    {
+        for (int t = 0; t < 4; t++)
+        {
+            // Gigabyte leaves the address 6E out of the checksum (6D); the DDC/CI standard includes it (03).
+            // F06 and F08 answer both, once a packet reaches their command handler.
+            var q = new byte[36]; q[0] = 0x51; q[1] = 0x83; q[2] = 0x01; q[3] = 0xE0; q[4] = 0x5E; q[5] = (byte)(t % 2 == 0 ? 0x6D : 0x03);
+            WriteTo(0x6E, q); Thread.Sleep(ReplyDelay);
+            string m = ParseModel(ReadFrom(0x6E, 0x51, 36)); if (m != null) return m;
+            Thread.Sleep(ReplyDelay);
+        }
+        return null;
+    }
+    // 6E 80+n 02 00 E0 5E FF name checksum
+    static string ParseModel(byte[] r)
+    {
+        int n = r[1] & 0x7F, name = n - 5; if (r[0] != 0x6E || (r[1] & 0x80) == 0 || name < 1 || n + 2 >= r.Length) return null;
+        if (r[2] != 2 || r[3] != 0 || r[4] != 0xE0 || r[5] != 0x5E) return null;
+        byte ck = 0x50; for (int i = 0; i < n + 2; i++) ck ^= r[i]; if (ck != r[n + 2]) return null;
+        for (int i = 7; i < 7 + name; i++) if (r[i] < 0x20 || r[i] > 0x7E) return null;
+        return System.Text.Encoding.ASCII.GetString(r, 7, name);
+    }
 
     // ---- session ----
     // Stops the monitor's processor and sets up the flash controller. Changes no flash contents.

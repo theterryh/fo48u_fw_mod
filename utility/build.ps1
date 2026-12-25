@@ -7,5 +7,5 @@ Push-Location $PSScriptRoot
 try {
     & $csc /nologo /o /platform:x64 "/out:$dist\fo48uctl.exe" Core.cs Gpu.cs Cli.cs; if ($LASTEXITCODE) { throw 'CLI build failed' }
     & $csc /nologo /o /platform:x64 /target:winexe "/out:$dist\FO48U-Control.exe" Core.cs Gpu.cs Gui.cs; if ($LASTEXITCODE) { throw 'GUI build failed' }
-    & $csc /nologo /o /platform:x64 "/out:$dist\fo48uflash.exe" Core.cs Gpu.cs Isp.cs Flash.cs; if ($LASTEXITCODE) { throw 'Flasher build failed' }
+    & $csc /nologo /o /platform:x64 "/out:$dist\fo48uflash.exe" Isp.cs Flash.cs; if ($LASTEXITCODE) { throw 'Flasher build failed' }
 } finally { Pop-Location }

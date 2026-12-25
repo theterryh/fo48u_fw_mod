@@ -10,3 +10,5 @@ __pycache__/
 OSD_Sidekick*/
 # Written by fo48uflash
 fo48uflash-*.log
+# Original vendor firmware
+original_fw/

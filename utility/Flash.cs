@@ -11,6 +11,7 @@ public static class Guard
     public const string Stock = "3dd2e95afce675d3b299dc29bffa1bf43aaee5efdad12d88a562442804bfdf5f";
     static readonly Dictionary<string, string> Known = new Dictionary<string, string> {
         { Stock, "stock F08" },
+        { "3ac6f4c0fdd70b506f8bcd3497cb8f9d115d425af4cf999a5997b802802bf1fc", "stock F06" },
         { "c5824cfb883100523b8912e12bf409857bb98935ffacca5a886184c4d1c279e3", "F08 + brightness" },
         { "3b26a630096c3a8a2eff3b87f0c96a01001393c9cf0137d7e082763ea1f012ac", "F08 + sleepapcs" },
         { "8ea66d2291314d5bcf2cf89fed8015844a0e1e4d472097c7c46c5ee956560aa0", "F08 + brightness+prompt+asc" },
@@ -36,6 +37,15 @@ public static class Guard
         if (b.Length != Isp.FlashBanks * Isp.Bank) throw new IspException("The backup file has the wrong size.");
         if (!Has(b, Isp.UserBase * Isp.Bank, "FO48U   RTD2718")) throw new IspException("The backup does not contain FO48U firmware where it is expected.");
     }
+    // Asked before anything stops the monitor. A half-flashed monitor may not answer, so --resume accepts silence
+    // (the backup match still applies), but never another model.
+    public static string Model(Isp isp, bool resume)
+    {
+        string m = isp.Model(); if (m == "FO48U") return "The monitor on USB is an FO48U.";
+        if (m != null) throw new IspException("The monitor on USB is a " + m + ", not an FO48U. Nothing was changed.");
+        if (resume) return "The monitor does not answer over USB, as expected after an interrupted flash. The backup match will identify it.";
+        throw new IspException("The USB device did not say which monitor it is, so it is not safe to continue. Nothing was changed.\r\nMake sure the FO48U is switched on.");
+    }
     // The connected monitor must be the one the backup came from. The last bank holds changing settings, so it is not compared.
     // After an interrupted flash only the lower half can still match.
     public static void SameMonitor(Isp isp, byte[] backup, bool resume)
@@ -51,7 +61,7 @@ static class FlashCli
 {
     const string Usage = @"fo48uflash - AORUS FO48U firmware backup and flashing over USB
 
-  usb                                  is the monitor's USB control device connected? (sends nothing)
+  usb                                  ask the monitor on USB for its model (does not disturb it)
   check  FIRMWARE.bin                  compare the monitor's firmware with a file (writes no flash)
   backup NEW.bin                       save the whole 4 MB flash, checksummed (writes no flash)
   flash  FIRMWARE.bin --backup OLD.bin [--sha256 HASH] [--resume]
@@ -70,7 +80,7 @@ Use a second screen. A failed flash may permanently brick the monitor.";
         try
         {
             string c = a.Length > 0 ? a[0].ToLowerInvariant() : "";
-            if (c == "usb") { using (var u = new UsbReports()) Console.WriteLine("Found. Report sizes: out " + u.OutLength + ", in " + u.InLength); return 0; }
+            if (c == "usb") { using (var u = new UsbReports()) { Console.WriteLine("USB control device found. Report sizes: out " + u.OutLength + ", in " + u.InLength); Console.WriteLine(Guard.Model(new Isp(u), false)); } return 0; }
             if (a.Length < 2 || c != "check" && c != "backup" && c != "flash") { Console.WriteLine(Usage); return 2; }
             string old = null, hash = null; bool resume = false;
             for (int i = 2; i < a.Length; i++)
@@ -87,12 +97,9 @@ Use a second screen. A failed flash may permanently brick the monitor.";
                 if (old == null) throw new IspException("flash needs --backup with a file made by the backup command.");
                 bak = File.ReadAllBytes(old); Guard.Backup(bak);
             }
-            // The video cable shows which monitor this is. A half-flashed monitor cannot answer, so --resume relies on the backup match.
-            if (!resume) using (var m = new Monitor()) Console.WriteLine("FO48U found on the video cable.");
-
             using (var usb = new UsbReports())
             {
-                isp = new Isp(usb);
+                isp = new Isp(usb); Console.WriteLine(Guard.Model(isp, resume));
                 Console.WriteLine();
                 if (c == "flash")
                 {

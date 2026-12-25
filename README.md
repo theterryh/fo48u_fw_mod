@@ -106,25 +106,26 @@ The byte-level changes are listed in [`patched/`](patched/).
 
 ## Flasher
 
-`fo48uflash.exe` needs the monitor's USB upstream port connected to the PC, as well as the video cable to an AMD or NVIDIA card. Use a second screen, because the FO48U may go blank or freeze while the tool runs.
+`fo48uflash.exe` needs the monitor's USB upstream port connected to the PC. It works with any graphics card. Use a second screen, because the FO48U may go blank or freeze while the tool runs.
 
 ```
-fo48uflash usb                                   is the USB control device connected? (sends nothing)
+fo48uflash usb                                   ask the monitor on USB for its model
 fo48uflash check  F08.bin                        compare the monitor's firmware with a file
 fo48uflash backup my-monitor.bin                 save the whole 4 MB flash
 fo48uflash flash  NEW.bin --backup my-monitor.bin
 ```
 
-`check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `check`, then `backup`. Test flashing with stock F08 before trying a patched image.
+`usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, then `backup`. Test flashing with stock F08 before trying a patched image.
 
-`flash` only starts if the image is stock F08 or one of the patched images listed above (`--sha256` allows another one by its full hash), and the backup matches the connected monitor. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
+`flash` only starts if the image is stock F06, stock F08 or one of the patched images listed above (`--sha256` allows another one by its full hash), and the backup matches the connected monitor. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
 
-What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07):
+What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07). Gigabyte's standalone FO48U updater, `FWUPD`, has a separate build of that library; reading its code shows the same sequence and the same mode (type 2):
 
 - It uses Realtek's programming mode: I2C address 94h, tunnelled through USB HID device 0BDA:1100. The PC drives the flash chip directly while the monitor's processor is stopped.
 - The update file is written to flash 200000h-3EFFFFh, first bank erased first and written last. The first 2 MB and the last 64 KB are not touched. The DLL has a "BootCode" option that writes from address 0 instead, which suggests the first 2 MB holds separate boot code. That could make a failed update recoverable, but this is not confirmed.
 - OSD Sidekick only checks that the file contains the model name `FO48U`. There is no signature or whole-file checksum on the PC side. Whether the monitor checks the image at startup is unknown.
-- The vendor updater never reads flash back. The read method used by `backup` comes from general knowledge of Realtek scalers, so every 4 KB is compared with the chip's own checksum and the backup stops on a mismatch.
+- `FWUPD` identifies the monitor over USB with vendor command E0 5E, which returns the model name. `fo48uflash` uses the same command. `FWUPD` does not check the firmware file's contents.
+- Neither updater reads flash back. The read method used by `backup` comes from general knowledge of Realtek scalers, so every 4 KB is compared with the chip's own checksum and the backup stops on a mismatch.
 
 ## Tests
 
@@ -133,6 +134,7 @@ python tools/test_patches.py F08.bin                             # brightness, p
 python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
 python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
 pwsh tools/test_flash.ps1 -Firmware F08.bin                      # flasher, on a simulated chip
+python tools/test_model.py F08.bin F06.bin                       # the flasher's model check (F06 optional)
 pwsh tools/test_nvidia.ps1                                       # NVIDIA code, with a simulated driver
 ```
 
