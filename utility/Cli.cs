@@ -3,7 +3,7 @@ using System.Globalization;
 
 static class Cli
 {
-    const string Usage = @"fo48uctl - AORUS FO48U control over the video cable (AMD graphics only)
+    const string Usage = @"fo48uctl - AORUS FO48U control over the video cable (AMD or NVIDIA graphics)
 
   status                     panel hours, APCS/AOCS run counts, brightness
   brightness|contrast|volume [0-100]   show, or set

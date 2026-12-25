@@ -13,7 +13,7 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 
 | Part | Tested on a real FO48U | Tested in the emulator |
 |---|---|---|
-| Utility: reading status, brightness, contrast, volume | Yes, on one monitor | Status replies |
+| Utility: reading status, brightness, contrast, volume | Yes, on one monitor with an AMD card. Not on NVIDIA | Status replies |
 | Utility: changing brightness, contrast, volume | No | Only the packet bytes were checked |
 | Utility: starting APCS / AOCS | No | Yes: the stock firmware accepts the command and queues the cycle |
 | Firmware patches | **No** | Yes |
@@ -27,7 +27,7 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 
 ## Control utility
 
-Requirements: Windows, an AMD graphics card with its driver installed, and the FO48U connected directly to that card. It uses AMD's driver interface (`atiadlxx.dll`), so it does not work on NVIDIA or Intel graphics. It only talks to a display that identifies itself as an FO48U.
+Requirements: Windows, an AMD or NVIDIA graphics card with its driver installed, and the FO48U connected directly to that card. It uses the driver's own interface (`atiadlxx.dll` or `nvapi64.dll`), so it does not work on Intel graphics. **NVIDIA support has only been tested with a simulated driver, not on a real NVIDIA card.** It only talks to a display that identifies itself as an FO48U.
 
 Build it with the C# compiler included in Windows:
 
@@ -106,7 +106,7 @@ The byte-level changes are listed in [`patched/`](patched/).
 
 ## Flasher
 
-`fo48uflash.exe` needs the monitor's USB upstream port connected to the PC, as well as the video cable to an AMD card. Use a second screen, because the FO48U may go blank or freeze while the tool runs.
+`fo48uflash.exe` needs the monitor's USB upstream port connected to the PC, as well as the video cable to an AMD or NVIDIA card. Use a second screen, because the FO48U may go blank or freeze while the tool runs.
 
 ```
 fo48uflash usb                                   is the USB control device connected? (sends nothing)
@@ -133,6 +133,7 @@ python tools/test_patches.py F08.bin                             # brightness, p
 python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
 python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
 pwsh tools/test_flash.ps1 -Firmware F08.bin                      # flasher, on a simulated chip
+pwsh tools/test_nvidia.ps1                                       # NVIDIA code, with a simulated driver
 ```
 
 The flasher test can also take `-VendorDll RFlash.dll` (extracted from OSD Sidekick, with `RtHIDlib.dll` beside it). It then runs the vendor's own code against the simulator and confirms that both produce exactly the same register writes.
@@ -195,11 +196,11 @@ Writes. **These start a cycle immediately, with no confirmation:**
 
 | Path | Purpose |
 |---|---|
-| `utility/` | Utility source (`Core.cs`, `Cli.cs`, `Gui.cs`), flasher source (`Isp.cs`, `Flash.cs`) and build script, which outputs to `dist/` |
+| `utility/` | Utility source (`Core.cs`, `Gpu.cs`, `Cli.cs`, `Gui.cs`), flasher source (`Isp.cs`, `Flash.cs`) and build script, which outputs to `dist/` |
 | `tools/patch_f08.py` | Patcher |
 | `tools/dis51.py`, `tools/analyze.py` | Banked 8051 disassembler; full listing with cross-references (`analyze.py F08.bin outdir`) |
 | `tools/emu51.py` | 8051 emulator used by the tests |
-| `tools/test_*.py`, `tools/test_flash.ps1`, `tools/FlashTest.cs` | Tests |
+| `tools/test_*.py`, `tools/test_*.ps1`, `tools/FlashTest.cs`, `tools/NvidiaTest.cs` | Tests |
 | `patched/*.txt` | Byte-level change lists |
 
 ## Credits

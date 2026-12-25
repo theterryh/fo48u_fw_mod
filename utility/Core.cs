@@ -1,8 +1,7 @@
-// FO48U DDC/CI access through the AMD driver (atiadlxx.dll). C# 5, no dependencies.
+// FO48U DDC/CI commands. The driver-specific transfers are in Gpu.cs. C# 5, no dependencies.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Threading;
 
 public class DdcException : Exception { public DdcException(string m) : base(m) { } }
@@ -40,69 +39,31 @@ public static class Packets
 
 public class Monitor : IDisposable
 {
-    const string Dll = "atiadlxx.dll";
-    delegate IntPtr MallocCb(int size);
-    [DllImport(Dll)] static extern int ADL_Main_Control_Create(MallocCb cb, int connectedOnly);
-    [DllImport(Dll)] static extern int ADL_Main_Control_Destroy();
-    [DllImport(Dll)] static extern int ADL_Adapter_NumberOfAdapters_Get(out int n);
-    [DllImport(Dll)] static extern int ADL_Display_DisplayInfo_Get(int adapter, out int n, out IntPtr info, int force);
-    [DllImport(Dll)] static extern int ADL_Display_EdidData_Get(int adapter, int display, IntPtr edid);
-    [DllImport(Dll)] static extern int ADL_Display_DDCBlockAccess_Get(int adapter, int display, int option, int cmd, int sendLen, byte[] send, ref int recvLen, byte[] recv);
-
-    const int InfoSize = 552, EdidSize = 288;      // ADLDisplayInfo, ADLDisplayEDIDData
-    static readonly MallocCb Malloc = Marshal.AllocHGlobal;
-    int adapter = -1, display = -1;
+    readonly List<IDisposable> drivers = new List<IDisposable>();
+    readonly ILink link;
     readonly object gate = new object();
+    public string Driver { get { return link.Driver; } }
 
-    public Monitor()
+    // Looks on every AMD and NVIDIA card, and needs exactly one FO48U.
+    public Monitor() : this(true) { }
+    public Monitor(bool useAmd)      // false only in the NVIDIA test
     {
-        try { if (ADL_Main_Control_Create(Malloc, 1) != 0) throw new DdcException("the AMD driver interface did not start"); }
-        catch (DllNotFoundException) { throw new DdcException("this tool needs an AMD graphics card and driver"); }
-        try { Find(); } catch { ADL_Main_Control_Destroy(); throw; }
-    }
-
-    void Find()
-    {
-        int adapters; ADL_Adapter_NumberOfAdapters_Get(out adapters);
-        var found = new HashSet<string>();
-        for (int a = 0; a < adapters; a++)
-        {
-            int n; IntPtr info;
-            if (ADL_Display_DisplayInfo_Get(a, out n, out info, 0) != 0 || info == IntPtr.Zero) continue;
-            for (int i = 0; i < n; i++)
-            {
-                int logical = Marshal.ReadInt32(info, i * InfoSize), owner = Marshal.ReadInt32(info, i * InfoSize + 8);
-                int flags = Marshal.ReadInt32(info, i * InfoSize + InfoSize - 4);
-                if (owner != a || (flags & 1) == 0 || !IsFO48U(a, logical)) continue;   // connected FO48U only
-                if (found.Add(a + "/" + logical) && adapter < 0) { adapter = a; display = logical; }
-            }
-            Marshal.FreeHGlobal(info);
-        }
-        if (found.Count == 0) throw new DdcException("no FO48U found on an AMD graphics output");
-        if (found.Count > 1) throw new DdcException("more than one FO48U found; connect only one");
-    }
-
-    static bool IsFO48U(int a, int d)
-    {
-        IntPtr p = Marshal.AllocHGlobal(EdidSize);
         try
         {
-            for (int i = 0; i < EdidSize; i += 4) Marshal.WriteInt32(p, i, 0);
-            Marshal.WriteInt32(p, 0, EdidSize);
-            if (ADL_Display_EdidData_Get(a, d, p) != 0) return false;
-            // manufacturer GBT, product 0x4800
-            return Marshal.ReadByte(p, 16 + 8) == 0x1C && Marshal.ReadByte(p, 16 + 9) == 0x54
-                && Marshal.ReadByte(p, 16 + 10) == 0x00 && Marshal.ReadByte(p, 16 + 11) == 0x48;
+            var found = new List<ILink>(); DdcException problem = null;
+            Amd amd = useAmd ? Amd.Open() : null; if (amd != null) { drivers.Add(amd); found.AddRange(amd.Find()); }
+            // A fault in one driver must not hide a monitor on the other
+            try { Nvidia nv = Nvidia.Open(); if (nv != null) { drivers.Add(nv); found.AddRange(nv.Find()); } } catch (DdcException e) { problem = e; }
+            if (found.Count == 0 && problem != null) throw problem;
+            if (drivers.Count == 0) throw new DdcException("this tool needs an AMD or NVIDIA graphics card and driver");
+            if (found.Count == 0) throw new DdcException("no FO48U found on an AMD or NVIDIA graphics output");
+            if (found.Count > 1) throw new DdcException("more than one FO48U connection found; connect only one");
+            link = found[0];
         }
-        finally { Marshal.FreeHGlobal(p); }
+        catch { Dispose(); throw; }
     }
 
-    void Send(byte[] msg)
-    {
-        int zero = 0;
-        int rc = ADL_Display_DDCBlockAccess_Get(adapter, display, 0, 0, msg.Length, msg, ref zero, null);
-        if (rc != 0) throw new DdcException("the driver could not send the command (error " + rc + ")");
-    }
+    void Send(byte[] msg) { link.Send(msg); }
 
     ushort Query(byte[] msg, byte code, int sub, out ushort max)
     {
@@ -111,10 +72,7 @@ public class Monitor : IDisposable
                 try
                 {
                     Send(msg); Thread.Sleep(60);
-                    var r = new byte[11]; int len = r.Length;
-                    int rc = ADL_Display_DDCBlockAccess_Get(adapter, display, 0, 0, 1, new byte[] { 0x6F }, ref len, r);
-                    if (rc != 0) throw new DdcException("the driver could not read a reply (error " + rc + ")");
-                    return Packets.Parse(r, code, sub, out max);
+                    return Packets.Parse(link.Read(11), code, sub, out max);
                 }
                 catch (DdcException) { if (attempt == 4) throw; Thread.Sleep(100); }
     }
@@ -126,7 +84,7 @@ public class Monitor : IDisposable
     // Sent exactly once, never retried: these start a panel cycle.
     public void StartApcs() { lock (gate) Send(Packets.VendorSet(0x80, 2)); }
     public void StartAocs() { lock (gate) Send(Packets.VendorSet(0x82, 2)); }
-    public void Dispose() { ADL_Main_Control_Destroy(); }
+    public void Dispose() { foreach (IDisposable d in drivers) d.Dispose(); drivers.Clear(); }
 
     public string Status()
     {
