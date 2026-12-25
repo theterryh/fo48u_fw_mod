@@ -1,9 +1,10 @@
-# AORUS FO48U firmware patches and control utility
+# AORUS FO48U firmware patches, control utility and flasher
 
-Unofficial work on the Gigabyte AORUS FO48U monitor, in two independent parts:
+Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 
 1. **A small Windows utility** that controls the monitor over the video cable. No firmware change needed.
 2. **Experimental patches for firmware F08** that fix HDR brightness resets, soften the static-image dimming, correct a panel-protection prompt, and run APCS when the monitor goes to sleep.
+3. **An experimental flasher** that backs up and writes the monitor's firmware over USB.
 
 > [!WARNING]
 > **No patched image has ever been flashed to a monitor.** The patches have only been tested in an 8051 emulator. It is not known whether the monitor accepts a modified image, and there is no known way to recover from a failed flash. Flashing one could permanently brick your monitor. Not affiliated with or endorsed by Gigabyte.
@@ -16,6 +17,7 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in two independent parts:
 | Utility: changing brightness, contrast, volume | No | Only the packet bytes were checked |
 | Utility: starting APCS / AOCS | No | Yes: the stock firmware accepts the command and queues the cycle |
 | Firmware patches | **No** | Yes |
+| Flasher | **No**, nothing has been sent to a monitor | On a simulated flash chip, not the 8051 emulator |
 
 ## Terms
 
@@ -33,7 +35,7 @@ Build it with the C# compiler included in Windows:
 powershell -ExecutionPolicy Bypass -File utility\build.ps1
 ```
 
-This creates two programs in `dist/`: `FO48U-Control.exe` (a window with sliders, status and APCS/AOCS buttons) and `fo48uctl.exe` (command line):
+This creates three programs in `dist/`: `FO48U-Control.exe` (a window with sliders, status and APCS/AOCS buttons), `fo48uflash.exe` (see [Flasher](#flasher)) and `fo48uctl.exe` (command line):
 
 ```
 fo48uctl status                 panel hours, APCS/AOCS run counts and due flags, brightness
@@ -102,15 +104,40 @@ The byte-level changes are listed in [`patched/`](patched/).
 - Whether a failed flash can be recovered without replacing the main board.
 - Whether the real panel wakes correctly after APCS followed by sleep.
 
+## Flasher
+
+`fo48uflash.exe` needs the monitor's USB upstream port connected to the PC, as well as the video cable to an AMD card. Use a second screen, because the FO48U may go blank or freeze while the tool runs.
+
+```
+fo48uflash usb                                   is the USB control device connected? (sends nothing)
+fo48uflash check  F08.bin                        compare the monitor's firmware with a file
+fo48uflash backup my-monitor.bin                 save the whole 4 MB flash
+fo48uflash flash  NEW.bin --backup my-monitor.bin
+```
+
+`check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `check`, then `backup`. Test flashing with stock F08 before trying a patched image.
+
+`flash` only starts if the image is stock F08 or one of the patched images listed above (`--sha256` allows another one by its full hash), and the backup matches the connected monitor. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
+
+What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07):
+
+- It uses Realtek's programming mode: I2C address 94h, tunnelled through USB HID device 0BDA:1100. The PC drives the flash chip directly while the monitor's processor is stopped.
+- The update file is written to flash 200000h-3EFFFFh, first bank erased first and written last. The first 2 MB and the last 64 KB are not touched. The DLL has a "BootCode" option that writes from address 0 instead, which suggests the first 2 MB holds separate boot code. That could make a failed update recoverable, but this is not confirmed.
+- OSD Sidekick only checks that the file contains the model name `FO48U`. There is no signature or whole-file checksum on the PC side. Whether the monitor checks the image at startup is unknown.
+- The vendor updater never reads flash back. The read method used by `backup` comes from general knowledge of Realtek scalers, so every 4 KB is compared with the chip's own checksum and the backup stops on a mismatch.
+
 ## Tests
 
 ```
 python tools/test_patches.py F08.bin                             # brightness, prompt, asc
 python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
 python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
+pwsh tools/test_flash.ps1 -Firmware F08.bin                      # flasher, on a simulated chip
 ```
 
-These run the real firmware code in the emulator, comparing stock with patched behaviour or feeding it the utility's packets. The emulator has no peripherals or interrupts, and calls that touch hardware are replaced with stand-ins. Passing shows the logic does what was intended, not that it works on a monitor.
+The flasher test can also take `-VendorDll RFlash.dll` (extracted from OSD Sidekick, with `RtHIDlib.dll` beside it). It then runs the vendor's own code against the simulator and confirms that both produce exactly the same register writes.
+
+The Python tests run the real firmware code in the emulator, comparing stock with patched behaviour or feeding it the utility's packets. The emulator has no peripherals or interrupts, and calls that touch hardware are replaced with stand-ins. Passing shows the logic does what was intended, not that it works on a monitor.
 
 ## Technical notes
 
@@ -168,11 +195,11 @@ Writes. **These start a cycle immediately, with no confirmation:**
 
 | Path | Purpose |
 |---|---|
-| `utility/` | Utility source (`Core.cs`, `Cli.cs`, `Gui.cs`) and build script, which outputs to `dist/` |
+| `utility/` | Utility source (`Core.cs`, `Cli.cs`, `Gui.cs`), flasher source (`Isp.cs`, `Flash.cs`) and build script, which outputs to `dist/` |
 | `tools/patch_f08.py` | Patcher |
 | `tools/dis51.py`, `tools/analyze.py` | Banked 8051 disassembler; full listing with cross-references (`analyze.py F08.bin outdir`) |
 | `tools/emu51.py` | 8051 emulator used by the tests |
-| `tools/test_*.py` | Tests |
+| `tools/test_*.py`, `tools/test_flash.ps1`, `tools/FlashTest.cs` | Tests |
 | `patched/*.txt` | Byte-level change lists |
 
 ## Credits

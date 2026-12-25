@@ -6,3 +6,7 @@ reddit_post.txt
 # Built by utility/build.ps1
 dist/
 __pycache__/
+# Vendor updater package
+OSD_Sidekick*/
+# Written by fo48uflash
+fo48uflash-*.log
