@@ -4,7 +4,7 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from emu51 import Emu
 from patch_f08 import apply
 stock=open(sys.argv[1],'rb').read(); FL=30
-new=apply(stock,['brightness','prompt','asc'],floor=FL)
+new=apply(stock,['ddcci_brightness','prompt','asc'],floor=FL)
 def mk(img,hdr,sdrv,hdrv):
     e=Emu(img);e.x[0xD127]=sdrv;e.x[0xD13B]=hdrv;e.bl=[];e.ev=[];e.calls=[]
     def isHDR(e):   # adversarial: trash everything a C51 callee may trash

@@ -1,3 +1,0 @@
-sleepapcs  12:915B (file 0x12915B)  02934c -> 02ff00
-sleepapcs  12:FF00 (file 0x12FF00)  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff -> 90d12de030e031120e86bf022b7f1e12936b501712e5bd700690d130e004f090d644e0b45a0c129388800790d12de04401f0129355122b0c7f0302934c
-sha256 3b26a630096c3a8a2eff3b87f0c96a01001393c9cf0137d7e082763ea1f012ac

@@ -3,7 +3,7 @@
 Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 
 1. **A small Windows utility** that controls the monitor over the video cable. No firmware change needed.
-2. **Experimental patches for firmware F08** that fix HDR brightness resets, soften the static-image dimming, correct a panel-protection prompt, and run APCS when the monitor goes to sleep.
+2. **Experimental patches for firmware F08** that fix HDR brightness resets and HDR getting stuck at the SDR brightness, soften the static-image dimming, correct a panel-protection prompt, and run APCS when the monitor goes to sleep.
 3. **An experimental flasher** that backs up and writes the monitor's firmware over USB.
 
 > [!WARNING]
@@ -48,18 +48,21 @@ fo48uctl packet ...             print the bytes of a command without sending it
 
 Do not unplug or switch off the monitor while APCS or AOCS is running. Running AOCS more often than needed may wear the panel.
 
-On stock firmware, brightness set over DDC/CI while in HDR is lost when the menu opens or the monitor wakes. That is the bug the `brightness` patch addresses.
+On stock firmware, brightness set over DDC/CI while in HDR is lost when the menu opens or the monitor wakes. That is the bug the `ddcci_brightness` patch addresses.
 
 ## Firmware patches
 
 | Name | Stock F08 | Patched |
 |---|---|---|
-| `brightness` | DDC/CI brightness (VCP 10h) always reads and writes the SDR value, even in HDR | Uses the HDR value while HDR is active |
+| `ddcci_brightness` | DDC/CI brightness (VCP 10h) always reads and writes the SDR value, even in HDR | Uses the HDR value while HDR is active |
 | `prompt` | The "Please turn off the power for panel protection" message also appears if the stored last-run hour is ahead of the hour counter, because the subtraction wraps around | Message appears only after a real 36 hours without APCS |
 | `asc` | After 5 / 10 minutes, dims to 50% / 30% of your setting in SDR, or 70% / 50% in HDR. Screensaver at 15 minutes | Steps at 10 / 20 minutes, screensaver at 30. SDR uses the milder 70% / 50%. Never dims below 30, or below your own setting if that is lower |
 | `sleepapcs` | A due APCS runs only when you press the power button. On signal loss the monitor sleeps and leaves it pending | On signal loss, a due APCS runs first, then the monitor sleeps |
+| `hdr_brightness_restore` | If the picture drops from HDR to SDR and back without a full signal restart, the panel stays at the SDR brightness until the menu opens | The HDR brightness is set again when HDR returns |
 
 The `prompt` patch fixes one confirmed fault in the code. Whether it is the cause of the prompt some owners see straight after APCS has not been confirmed.
+
+Without the `hdr_brightness_restore` patch, a workaround is to set the SDR brightness to the same value as the HDR one. The fault is confirmed in the emulator, but not yet that it is what owners see as "HDR stuck at a lower brightness"; the static-image dimming can look similar. After `hdr_brightness_restore`, a return to HDR also cancels any static-image dimming in progress, as a return to SDR does on stock firmware.
 
 ### Effects of `sleepapcs`
 
@@ -81,20 +84,16 @@ SHA-256 3dd2e95afce675d3b299dc29bffa1bf43aaee5efdad12d88a562442804bfdf5f
 With that file saved as `F08.bin`:
 
 ```
-python tools/patch_f08.py F08.bin sleep-only.bin --only sleepapcs
-python tools/patch_f08.py F08.bin all.bin --only brightness,prompt,asc,sleepapcs
+python tools/patch_f08.py F08.bin patched.bin
 ```
 
-Without `--only`, it applies `brightness,prompt,asc`. The dimming is adjustable with `--asc-minutes 10,20,30` and `--asc-floor 30`. The tool checks the original bytes before changing them, prints every change, and will not overwrite an existing file.
+This applies all five patches. `--only`, with names separated by commas, applies just some of them. The dimming is adjustable with `--asc-minutes 10,20,30` and `--asc-floor 30`. The tool checks the original bytes before changing them, prints every change, and will not overwrite an existing file.
 
-Expected SHA-256 of the results with default dimming settings:
+With all patches and the default dimming settings, 185 bytes change and the SHA-256 of the result is:
 
-| `--only` | SHA-256 | Bytes changed |
-|---|---|---|
-| `brightness` | `c5824cfb883100523b8912e12bf409857bb98935ffacca5a886184c4d1c279e3` | 34 |
-| `sleepapcs` | `3b26a630096c3a8a2eff3b87f0c96a01001393c9cf0137d7e082763ea1f012ac` | 63 |
-| `brightness,prompt,asc` | `8ea66d2291314d5bcf2cf89fed8015844a0e1e4d472097c7c46c5ee956560aa0` | 102 |
-| `brightness,prompt,asc,sleepapcs` | `3441dfd70081132a6e6375cf0ab806be1ba0c4e607f8ae4fc169521539ebf52f` | 165 |
+```
+b12f2de5601e71f8297cc614ea3c6d36aad8c235f628a12575cd5b91e2033f84
+```
 
 The byte-level changes are listed in [`patched/`](patched/).
 
@@ -117,7 +116,7 @@ fo48uflash flash  NEW.bin --backup my-monitor.bin
 
 `usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, then `backup`. Test flashing with stock F08 before trying a patched image.
 
-`flash` only starts if the image is stock F06, stock F08 or one of the patched images listed above (`--sha256` allows another one by its full hash), and the backup matches the connected monitor. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
+`flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the backup matches the connected monitor. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
 
 What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07). Gigabyte's standalone FO48U updater, `FWUPD`, has a separate build of that library; reading its code shows the same sequence and the same mode (type 2):
 
@@ -130,8 +129,9 @@ What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06
 ## Tests
 
 ```
-python tools/test_patches.py F08.bin                             # brightness, prompt, asc
+python tools/test_patches.py F08.bin                             # ddcci_brightness, prompt, asc
 python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
+python tools/test_hdr_brightness_restore.py F08.bin              # hdr_brightness_restore
 python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
 pwsh tools/test_flash.ps1 -Firmware F08.bin                      # flasher, on a simulated chip
 python tools/test_model.py F08.bin F06.bin                       # the flasher's model check (F06 optional)

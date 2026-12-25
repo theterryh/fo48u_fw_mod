@@ -4,7 +4,7 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from emu51 import Emu
 from patch_f08 import apply
 stock=open(sys.argv[1],'rb').read()
-only=apply(stock,['sleepapcs']); every=apply(stock,['brightness','prompt','asc','sleepapcs'])
+only=apply(stock,['sleepapcs']); every=apply(stock,['ddcci_brightness','prompt','asc','sleepapcs'])
 assert only[0x1292C6:0x1292EE]==only[0x12FF0D:0x12FF35]      # copied block is the stock code
 # D8F9: high nibble = current state (0/1 off, 2 on, 3 sleep), low nibble = requested state
 def run(img,ev,due,cur=2,outcome='done',count=136,hours=5598,nv=0,pending=0,d180=0,nosig=1):

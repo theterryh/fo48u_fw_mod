@@ -12,10 +12,7 @@ public static class Guard
     static readonly Dictionary<string, string> Known = new Dictionary<string, string> {
         { Stock, "stock F08" },
         { "3ac6f4c0fdd70b506f8bcd3497cb8f9d115d425af4cf999a5997b802802bf1fc", "stock F06" },
-        { "c5824cfb883100523b8912e12bf409857bb98935ffacca5a886184c4d1c279e3", "F08 + brightness" },
-        { "3b26a630096c3a8a2eff3b87f0c96a01001393c9cf0137d7e082763ea1f012ac", "F08 + sleepapcs" },
-        { "8ea66d2291314d5bcf2cf89fed8015844a0e1e4d472097c7c46c5ee956560aa0", "F08 + brightness+prompt+asc" },
-        { "3441dfd70081132a6e6375cf0ab806be1ba0c4e607f8ae4fc169521539ebf52f", "F08 + brightness+prompt+asc+sleepapcs" } };
+        { "b12f2de5601e71f8297cc614ea3c6d36aad8c235f628a12575cd5b91e2033f84", "F08 + ddcci_brightness+prompt+asc+sleepapcs+hdr_brightness_restore" } };
 
     public static string Sha(byte[] d) { using (var s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(d)).Replace("-", "").ToLowerInvariant(); }
     static bool Has(byte[] d, int from, string s)

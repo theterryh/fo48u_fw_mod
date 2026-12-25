@@ -1,12 +1,13 @@
 """Build a patched FO48U F08 image. EXPERIMENTAL: emulator-tested only, never run on a monitor.
 
-  python tools/patch_f08.py IN.bin OUT.bin [--only brightness,prompt,asc,sleepapcs]
+  python tools/patch_f08.py IN.bin OUT.bin [--only ddcci_brightness,prompt,asc,sleepapcs,hdr_brightness_restore]
          [--asc-minutes 10,20,30] [--asc-floor 30]
 
-brightness  DDC/CI VCP 10h reads and writes the HDR brightness while HDR is active (stock: always SDR)
-prompt      no "please turn off the power" prompt when the last-run hour is ahead of the hour counter
-asc         gentler static-image dimming: later steps, SDR uses the milder HDR curve, brightness floor
-sleepapcs   when the monitor goes to sleep after losing the signal and APCS is due, run APCS first, then sleep
+ddcci_brightness        DDC/CI VCP 10h reads and writes the HDR brightness while HDR is active (stock: always SDR)
+prompt                  no "please turn off the power" prompt when the last-run hour is ahead of the hour counter
+asc                     gentler static-image dimming: later steps, SDR uses the milder HDR curve, brightness floor
+sleepapcs               when the monitor goes to sleep after losing the signal and APCS is due, run APCS first, then sleep
+hdr_brightness_restore  when the picture goes back to HDR, set the HDR brightness (stock: stays at the SDR one)
 """
 import argparse, hashlib
 SHA = '3dd2e95afce675d3b299dc29bffa1bf43aaee5efdad12d88a562442804bfdf5f'
@@ -16,7 +17,7 @@ def patches(minutes, floor):
     m1, m2, m3 = minutes
     return {
     # (bank, address, original bytes, new bytes)
-    'brightness': [
+    'ddcci_brightness': [
         # SET 10h: C=HDR? -> F885 (HDR setter used by the OSD) else F068 (SDR setter). Both clamp to 0..100.
         (0x12, 0x7E0F, '12d1594003744bf090cfdde0ff7e0002f068',
                        '12297a' '90cfdd' 'e0' 'ff' '7e00' '4003' '02f068' '02f885'),
@@ -54,6 +55,14 @@ def patches(minutes, floor):
             '7f1e12936b501712e5bd700690d130e004f090d644e0b45a0c129388800790d12de04401f0129355'
             '122b0c'                        # close the APCS message (stock powers off instead)
             '7f03' '02934c'),               # sleep
+    ],
+    'hdr_brightness_restore': [
+        # end of "apply HDR picture settings" (13:8190). The SDR version (13:782B) sets the brightness, this one does not.
+        (0x13, 0x81FF, '028de1', '02ff00'),
+        (0x13, 0xFF00, 'ff' * 19,
+            '128de1'                        # the stock tail call
+            '12297a' '500a'                 # main picture not HDR -> leave the brightness alone
+            '90d13b' 'e0' 'ff' '7e00' '022a04' '22'),
     ]}
 
 def apply(img, groups, minutes=(10, 20, 30), floor=30, log=None):
@@ -64,13 +73,13 @@ def apply(img, groups, minutes=(10, 20, 30), floor=30, log=None):
             assert len(old) == len(new), (g, hex(addr), len(old), len(new))
             assert img[o:o+len(old)] == old, '%s: unexpected bytes at %02X:%04X: %s' % (g, bank, addr, img[o:o+len(old)].hex())
             img[o:o+len(new)] = new
-            if log: log('%-10s %02X:%04X (file 0x%06X)  %s -> %s' % (g, bank, addr, o, old.hex(), new.hex()))
+            if log: log('%-22s %02X:%04X (file 0x%06X)  %s -> %s' % (g, bank, addr, o, old.hex(), new.hex()))
     return bytes(img)
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('input'); p.add_argument('output')
-    p.add_argument('--only', default='brightness,prompt,asc')
+    p.add_argument('--only', default='ddcci_brightness,prompt,asc,sleepapcs,hdr_brightness_restore', help='default: all')
     p.add_argument('--asc-minutes', default='10,20,30'); p.add_argument('--asc-floor', type=int, default=30)
     a = p.parse_args()
     d = open(a.input, 'rb').read()
