@@ -7,7 +7,7 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 3. **An experimental flasher** that backs up and writes the monitor's firmware over USB.
 
 > [!WARNING]
-> **No patched image has ever been flashed to a monitor.** The patches have only been tested in an 8051 emulator. It is not known whether the monitor accepts a modified image, and there is no known way to recover from a failed flash. Flashing one could permanently brick your monitor. Not affiliated with or endorsed by Gigabyte.
+> **No patched image has ever been flashed to a monitor.** The patches have only been tested in an 8051 emulator. The monitor appears to have a fallback for an interrupted flash (see [Fallback firmware](#fallback-firmware)), but it has never been tried, and it does not protect against a complete image that has a fault. Flashing one could permanently brick your monitor. Not affiliated with or endorsed by Gigabyte.
 
 ## Status
 
@@ -17,7 +17,9 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 | Utility: changing brightness, contrast, volume | No | Only the packet bytes were checked |
 | Utility: starting APCS / AOCS | No | Yes: the stock firmware accepts the command and queues the cycle |
 | Firmware patches | **No** | Yes |
-| Flasher | **No**, nothing has been sent to a monitor | On a simulated flash chip, not the 8051 emulator |
+| Flasher: identifying the monitor, checksums, restart | Yes, on one monitor (flash chip C8-40-16, GigaDevice 4 MB) | On a simulated flash chip, not the 8051 emulator |
+| Flasher: backup | Yes, on that monitor. Its firmware area is byte-identical to stock F08 | On a simulated flash chip |
+| Flasher: writing | **No** | On a simulated flash chip |
 
 ## Terms
 
@@ -99,32 +101,32 @@ The byte-level changes are listed in [`patched/`](patched/).
 
 ### Unknown before flashing
 
-- Whether the monitor checks its firmware image at startup or during an update, and would reject a modified one.
-- Whether a failed flash can be recovered without replacing the main board.
+- Whether the main firmware checks itself anywhere. The start-up code that chooses it checks only two bytes, which the patches do not change.
+- Whether the fallback firmware works in practice after a failed flash.
 - Whether the real panel wakes correctly after APCS followed by sleep.
 
 ## Flasher
 
-`fo48uflash.exe` needs the monitor's USB upstream port connected to the PC. It works with any graphics card. Use a second screen, because the FO48U may go blank or freeze while the tool runs.
+`fo48uflash.exe` needs the monitor's USB upstream port connected to the PC. It works with any graphics card. On the one monitor tested, the picture stayed usable during `check` and `backup`. Avoid the monitor's buttons and anything that changes the signal (HDR, resolution, sleep) while they run. For `flash`, use a second screen, because the picture may be lost.
 
 ```
 fo48uflash usb                                   ask the monitor on USB for its model
 fo48uflash check  F08.bin                        compare the monitor's firmware with a file
-fo48uflash backup my-monitor.bin                 save the whole 4 MB flash
+fo48uflash backup my-monitor.bin                 save the whole 4 MB flash (about 35 minutes)
 fo48uflash flash  NEW.bin --backup my-monitor.bin
 ```
 
-`usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, then `backup`. Test flashing with stock F08 before trying a patched image.
+`usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, then `backup`. Do not share the backup file: it contains your monitor's serial number and possibly other data unique to it. Test flashing with stock F08 before trying a patched image.
 
 `flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the backup matches the connected monitor. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
 
 What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07). Gigabyte's standalone FO48U updater, `FWUPD`, has a separate build of that library; reading its code shows the same sequence and the same mode (type 2):
 
 - It uses Realtek's programming mode: I2C address 94h, tunnelled through USB HID device 0BDA:1100. The PC drives the flash chip directly while the monitor's processor is stopped.
-- The update file is written to flash 200000h-3EFFFFh, first bank erased first and written last. The first 2 MB and the last 64 KB are not touched. The DLL has a "BootCode" option that writes from address 0 instead, which suggests the first 2 MB holds separate boot code. That could make a failed update recoverable, but this is not confirmed.
-- OSD Sidekick only checks that the file contains the model name `FO48U`. There is no signature or whole-file checksum on the PC side. Whether the monitor checks the image at startup is unknown.
+- The update file is written to flash 200000h-3EFFFFh, first bank erased first and written last. The first 2 MB and the last 64 KB are not touched. The DLL also has a "BootCode" option that writes from address 0 instead.
+- OSD Sidekick only checks that the file contains the model name `FO48U`. There is no signature or whole-file checksum on the PC side.
 - `FWUPD` identifies the monitor over USB with vendor command E0 5E, which returns the model name. `fo48uflash` uses the same command. `FWUPD` does not check the firmware file's contents.
-- Neither updater reads flash back. The read method used by `backup` comes from general knowledge of Realtek scalers, so every 4 KB is compared with the chip's own checksum and the backup stops on a mismatch.
+- Neither updater reads flash back. On a real FO48U, the data port returns a leftover byte in place of the first one after each read command, so `fo48uflash` takes that byte from the result registers. Every 4 KB is compared with the chip's own checksum and the backup stops on a mismatch.
 
 ## Tests
 
@@ -212,3 +214,21 @@ This started from a Reddit post, [Reverse-engineering the AORUS FO48U firmware](
 ## License
 
 [MIT](LICENSE). This covers the code and documentation in this repository, not Gigabyte's firmware.
+
+### Fallback firmware
+
+A backup of one FO48U shows how the 4 MB flash is used:
+
+| Flash address | Contents |
+|---|---|
+| 000000h-13FFFFh | A complete older firmware, F05 (20210923) |
+| 140000h-1EFFFFh | Blank |
+| 1F0000h-1FFFFFh | Data for this monitor, such as EDIDs with its serial number |
+| 200000h-3EFFFFh | The main firmware, F08. This is the only part an update writes |
+| 3F0000h-3FFFFFh | Blank |
+
+The monitor starts in F05. Early in its start-up, F05 reads two bytes at 20F8FEh, in the first bank of the main firmware. If they are `AA 55`, it jumps to the main firmware. If not, F05 keeps running. An update erases that bank first and writes it last, so an interrupted update should leave the monitor starting in F05, ready to be flashed again.
+
+- This comes from the code and from running that code in the emulator (`tools/test_fallback.py my-monitor.bin`). It has never been tried on a monitor.
+- Only those two bytes are checked. An image that was written completely but crashes will still be started, so the fallback does not protect against a faulty patch. Programming mode may still work then, because the PC drives the flash chip directly, but that is not confirmed.
+- Other monitors may hold a different fallback version. Check your own backup.

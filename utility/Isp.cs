@@ -171,13 +171,24 @@ public class Isp
         Write(0x6A, 3); Write(0x6B, 0x0B); Write(0x6C, 0); Write(0x62, 6); Write(0x63, 0x50); Write(0xED, 0x88); Write(0xEE, 4);
         if (ExtraVerify) Id = ReadId();
     }
-    // Restarts the monitor.
-    public void Restart() { Write(0xEE, 2); }
+    // Restarts the monitor. It usually drops off USB before the write is acknowledged, which Windows reports as an error.
+    public void Restart() { try { Write(0xEE, 2); } catch (IspException) { } }
 
     byte[] ReadId()
     {
         Write(0x60, 0x46); Write(0x61, 0x9F); Write(0x60, 0x47); Need(Wait(0x60, 1, 0, 600), "reading the flash ID");
         return new[] { Read(0x67), Read(0x68), Read(0x69) };
+    }
+    // Status registers 1-3 (05, 35, 15): shows the write protection. Chips without 2 and 3 return arbitrary values for them.
+    public byte[] Status()
+    {
+        var o = new byte[3];
+        for (int i = 0; i < 3; i++)
+        {
+            Write(0x60, 0x42); Write(0x61, new byte[] { 0x05, 0x35, 0x15 }[i]); Write(0x60, 0x43);
+            Need(Wait(0x60, 1, 0, 600), "reading the flash status"); o[i] = Read(0x67);
+        }
+        return o;
     }
     byte Signature()
     {
@@ -207,10 +218,13 @@ public class Isp
         return (byte)c;
     }
     // The vendor's updater never reads flash, so this path is checked against the chip's own checksums by ReadBank.
+    // Measured on an FO48U: after a read command the data port (70) returns a stale byte in place of the first one, then
+    // correct data. The result registers (67-69) hold the right first bytes when the address is sent with the command (5E).
     byte[] ReadRange(int start, int n)
     {
-        Write(0x60, 0x46); Write(0x61, 3); Address(0x64, start); Write(0x60, 0x47); Need(Wait(0x60, 1, 0, 600), "a flash read");
-        var o = new byte[n]; for (int i = 0; i < n; i += Chunk) Array.Copy(Read(0x70, Chunk), 0, o, i, Chunk); return o;
+        Write(0x60, 0x5E); Write(0x61, 3); Address(0x64, start); Write(0x60, 0x5F); Need(Wait(0x60, 1, 0, 600), "a flash read"); byte first = Read(0x67);
+        var o = new byte[n]; for (int i = 0; i < n; i += Chunk) Array.Copy(Read(0x70, Chunk), 0, o, i, Chunk);
+        o[0] = first; return o;
     }
     public byte[] ReadBank(int bank)
     {

@@ -10,6 +10,8 @@ class Chip : IReports
     public byte[] Flash = new byte[0x400000]; public byte[] R = new byte[256];
     public List<string> Trace = new List<string>(); public bool Locked = true, Isp = false, Restarted = false;
     public int FailAfterPages = -1, CorruptPages = 0, StuckErase = -1; public bool BadRead = false;
+    byte latch = 0xFF; bool first = false;   // a real FO48U (chip C8-40-16) returns the previous byte in place of the first one after each read command
+    public byte Status = 0xFC; public bool DropOnRestart = false;
     public int Erases = 0, Pages = 0; byte[] reply; int rp; List<byte> buf = new List<byte>();
     public int OutLength { get { return 193; } } public int InLength { get { return 193; } }
     int Addr(int r) { return R[r] << 16 | R[r + 1] << 8 | R[r + 2]; }
@@ -35,22 +37,23 @@ class Chip : IReports
             if (CorruptPages > 0) { CorruptPages--; Flash[a + 7] ^= 0x10; }
             buf.Clear();
         }
-        if (r == 0xEE && v == 2) Restarted = true;
+        if (r == 0xEE && v == 2) { Restarted = true; if (DropOnRestart) throw new IspException("USB write failed (error 31)."); }
         return 0;
     }
     void Command(byte c, byte op)
     {
-        if (c == 0x47 && op == 0x9F) { R[0x67] = 0xC2; R[0x68] = 0x20; R[0x69] = 0x16; }
+        if (c == 0x47 && op == 0x9F) { R[0x67] = 0xC8; R[0x68] = 0x40; R[0x69] = 0x16; }
+        else if (c == 0x43 && (op == 5 || op == 0x35 || op == 0x15)) R[0x67] = op == 5 ? Status : (byte)0;
         else if (c == 0x5B && op == 0xAB) R[0x67] = 0x15;
-        else if (c == 0x47 && op == 3) rp = Addr(0x64);
-        else if (c == 0x69 && op == 1) Locked = R[0x64] != 0;
+        else if ((c == 0x47 || c == 0x5F) && op == 3) { rp = Addr(0x64); first = true; if (c == 0x5F) Array.Copy(Flash, rp, R, 0x67, 3); }
+        else if (c == 0x69 && op == 1) { Locked = R[0x64] != 0; Status = (byte)(R[0x64] & 0xFC); }
         else if (c == 0xB9 && op == 0xD8) { int a = Addr(0x64); Touch(a); Erases++; if (!Locked && a >> 16 != StuckErase) for (int i = 0; i < 0x10000; i++) Flash[a + i] = 0xFF; }
         else throw new Exception("unknown command " + c.ToString("X2") + "/" + op.ToString("X2"));
     }
     public byte[] ReadReg(byte r, int n)
     {
         var o = new byte[n];
-        if (r == 0x70) { for (int i = 0; i < n; i++) o[i] = Flash[rp++]; if (BadRead) o[3] ^= 1; }
+        if (r == 0x70) { for (int i = 0; i < n; i++) { byte f = Flash[rp++ & 0x3FFFFF]; o[i] = first ? latch : f; latch = f; first = false; } if (BadRead) o[3] ^= 1; }
         else if (r == 0x6F) o[0] = (byte)((Isp ? 0x80 : 0) | 0x10); else if (r == 0x60) o[0] = (byte)(R[r] & 0xFE); else o[0] = R[r];
         return o;
     }
@@ -141,7 +144,7 @@ static class FlashTest
             Ok(Same(all, 0, before) && Same(c.Flash, 0, before) && c.Erases + c.Pages == 0 && c.Locked && c.Restarted, "backup is exact and writes nothing");
             i.Flash(mod, delegate { });
             Ok(Same(c.Flash, 0x200000, mod) && c.Locked, "flash with extra checks");
-            Ok(Same(c.Flash.Take(0x200000).ToArray(), 0, before.Take(0x200000).ToArray()) && Same(c.Flash, 0x3F0000, before.Skip(0x3F0000).ToArray()) && c.Lowest == 0x200000 && c.Highest < 0x3F0000, "lower 2 MB and settings bank untouched");
+            Ok(Same(c.Flash.Take(0x200000).ToArray(), 0, before.Take(0x200000).ToArray()) && Same(c.Flash, 0x3F0000, before.Skip(0x3F0000).ToArray()) && c.Lowest == 0x200000 && c.Highest < 0x3F0000, "lower 2 MB and last bank untouched");
         }
         { Chip c = New(old); c.BadRead = true; var i = Open(c); i.Enter(); Ok(Throws(delegate { i.ReadBank(0); }), "misread is detected"); }
         { Chip c = New(old); c.CorruptPages = 2; var i = Open(c); i.Enter(); i.Flash(mod, delegate { }); Ok(Same(c.Flash, 0x200000, mod), "corrupted page is caught and rewritten"); }
@@ -164,6 +167,11 @@ static class FlashTest
             c.Model = null; Ok(Throws(delegate { Guard.Model(Open(c), false); }) && Guard.Model(Open(c), true).Contains("does not answer"), "no answer: refused, except with --resume");
             c.Model = "FO48U"; c.BadReply = true; Ok(Throws(delegate { Guard.Model(Open(c), false); }), "damaged reply refused");
             Ok(!c.Isp && c.Trace.Count == 0, "no refusal touched the chip");
+        }
+        {
+            Chip c = New(stock); c.DropOnRestart = true; var i = Open(c); i.Enter(); byte[] before = (byte[])c.Flash.Clone(); int from = c.Trace.Count;
+            Ok(i.Status()[0] == 0xFC && Same(c.Flash, 0, before) && c.Locked && c.Trace.Skip(from).All(x => x == "60-42" || x == "60-43" || x == "61-05" || x == "61-35" || x == "61-15"), "status registers are only read");
+            i.Restart(); Ok(c.Restarted, "dropping off USB at restart is not an error");
         }
         Ok(Guard.Image(stock, null) == "stock F08", "stock accepted"); Ok(Throws(delegate { Guard.Image(mod, null); }), "unknown image refused");
         Ok(Guard.Image(mod, Guard.Sha(mod)) != null, "unknown image accepted with its full hash"); Ok(Throws(delegate { Guard.Image(new byte[0x1F0000], Guard.Sha(new byte[0x1F0000])); }), "non-FO48U file refused");

@@ -43,7 +43,7 @@ public static class Guard
         if (resume) return "The monitor does not answer over USB, as expected after an interrupted flash. The backup match will identify it.";
         throw new IspException("The USB device did not say which monitor it is, so it is not safe to continue. Nothing was changed.\r\nMake sure the FO48U is switched on.");
     }
-    // The connected monitor must be the one the backup came from. The last bank holds changing settings, so it is not compared.
+    // The connected monitor must be the one the backup came from. The last bank is not part of the firmware, so it is not compared.
     // After an interrupted flash only the lower half can still match.
     public static void SameMonitor(Isp isp, byte[] backup, bool resume)
     {
@@ -64,8 +64,9 @@ static class FlashCli
   flash  FIRMWARE.bin --backup OLD.bin [--sha256 HASH] [--resume]
                                        write firmware; needs a backup of this same monitor
 
-check, backup and flash stop the monitor while they run: its screen may go blank or freeze.
-Use a second screen. A failed flash may permanently brick the monitor.";
+check, backup and flash pause the monitor's processor. The picture may stay on, but do not use the
+monitor's buttons or change HDR, resolution or input, and keep the PC awake.
+Use a second screen for flash. A failed flash may permanently brick the monitor.";
     [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint f);
     static StreamWriter log;
     static void Say(string s) { Console.WriteLine(s); if (log != null) { log.WriteLine(DateTime.Now.ToString("HH:mm:ss ") + s); log.Flush(); } }
@@ -105,7 +106,7 @@ Use a second screen. A failed flash may permanently brick the monitor.";
                 }
                 else
                 {
-                    Console.WriteLine("The monitor stops responding while this runs, then restarts. Its flash is not changed.\r\nIf it does not come back, disconnect its power for a minute.");
+                    Console.WriteLine("The monitor's processor is paused while this runs, then the monitor restarts. Its flash is not changed.\r\nThe picture may stay usable. Do not use its buttons or change HDR, resolution or input, and keep the PC awake." + (c == "backup" ? "\r\nThis takes about 35 minutes." : "") + "\r\nIf it does not come back, disconnect its power for a minute.");
                     if (!Confirm(c.ToUpperInvariant())) { Console.WriteLine("Cancelled, nothing sent."); return 1; }
                 }
                 log = new StreamWriter("fo48uflash-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
@@ -115,6 +116,7 @@ Use a second screen. A failed flash may permanently brick the monitor.";
                 {
                     entered = true; isp.Enter();
                     Say("Flash chip ID: " + BitConverter.ToString(isp.Id));
+                    Say("Flash status registers: " + BitConverter.ToString(isp.Status()));
                     if (isp.Id[2] != 0x16) throw new IspException("Expected a 4 MB flash chip.");
 
                     if (c == "check")
@@ -141,7 +143,7 @@ Use a second screen. A failed flash may permanently brick the monitor.";
                         isp.Flash(img, delegate(int n) { Say(n + " / " + Isp.UserBanks + " banks written and checked"); });
                         writing = false; Say("Finished. Every bank matches the file.");
                     }
-                    entered = false; isp.Restart(); Say("The monitor is restarting.");
+                    entered = false; isp.Restart(); Say("Restart command sent. If the monitor does not come back within a minute, disconnect its power for a minute.");
                     return 0;
                 }
                 catch { if (entered && !writing) try { isp.Restart(); } catch (IspException) { } throw; }
