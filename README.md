@@ -177,7 +177,7 @@ Writes. **These start a cycle immediately, with no confirmation:**
 
 ## Credits
 
-This started from a Reddit post, "Reverse-engineering the AORUS FO48U firmware", which mapped the image layout, the panel-protection timers and the SDR/HDR brightness split, and listed the fixes owners wanted. The analysis, patches, utility and this README were produced with Claude Code (AI).
+This started from a Reddit post, [Reverse-engineering the AORUS FO48U firmware](https://www.reddit.com/r/OLED_Gaming/comments/1vec8uk/reverseengineering_the_aorus_fo48u_firmware/), which mapped the image layout, the panel-protection timers and the SDR/HDR brightness split, and listed the fixes owners wanted. The analysis, patches, utility and this README were produced with Claude Code (AI).
 
 ## License
 
