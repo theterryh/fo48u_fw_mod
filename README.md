@@ -178,3 +178,7 @@ Writes. **These start a cycle immediately, with no confirmation:**
 ## Credits
 
 This started from a Reddit post, "Reverse-engineering the AORUS FO48U firmware", which mapped the image layout, the panel-protection timers and the SDR/HDR brightness split, and listed the fixes owners wanted. The analysis, patches, utility and this README were produced with Claude Code (AI).
+
+## License
+
+[MIT](LICENSE). This covers the code and documentation in this repository, not Gigabyte's firmware.
