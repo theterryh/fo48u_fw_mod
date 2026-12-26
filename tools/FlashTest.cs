@@ -10,6 +10,7 @@ class Chip : IReports
     public byte[] Flash = new byte[0x400000]; public byte[] R = new byte[256];
     public List<string> Trace = new List<string>(); public bool Locked = true, Isp = false, Restarted = false;
     public int FailAfterPages = -1, CorruptPages = 0, StuckErase = -1; public bool BadRead = false;
+    public int SneakyAt = -1, SneakyTimes = 0, SlowErase = 0; public bool KeepLock = false; int busy = 0;
     byte latch = 0xFF; bool first = false;   // a real FO48U (chip C8-40-16) returns the previous byte in place of the first one after each read command
     public byte Status = 0xFC; public bool DropOnRestart = false;
     public int Erases = 0, Pages = 0; byte[] reply; int rp; List<byte> buf = new List<byte>();
@@ -35,6 +36,7 @@ class Chip : IReports
             int a = Addr(0x64); Touch(a); Pages++;
             if (!Locked) for (int i = 0; i < 256; i++) Flash[a + i] &= buf[i];
             if (CorruptPages > 0) { CorruptPages--; Flash[a + 7] ^= 0x10; }
+            if (a == SneakyAt && SneakyTimes > 0) { SneakyTimes--; Flash[a + 10] ^= 0x01; Flash[a + 11] ^= 0x07; }   // damage that leaves every CRC-8 unchanged
             buf.Clear();
         }
         if (r == 0xEE && v == 2) { Restarted = true; if (DropOnRestart) throw new IspException("USB write failed (error 31)."); }
@@ -46,15 +48,15 @@ class Chip : IReports
         else if (c == 0x43 && (op == 5 || op == 0x35 || op == 0x15)) R[0x67] = op == 5 ? Status : (byte)0;
         else if (c == 0x5B && op == 0xAB) R[0x67] = 0x15;
         else if ((c == 0x47 || c == 0x5F) && op == 3) { rp = Addr(0x64); first = true; if (c == 0x5F) Array.Copy(Flash, rp, R, 0x67, 3); }
-        else if (c == 0x69 && op == 1) { Locked = R[0x64] != 0; Status = (byte)(R[0x64] & 0xFC); }
-        else if (c == 0xB9 && op == 0xD8) { int a = Addr(0x64); Touch(a); Erases++; if (!Locked && a >> 16 != StuckErase) for (int i = 0; i < 0x10000; i++) Flash[a + i] = 0xFF; }
+        else if (c == 0x69 && op == 1) { if (KeepLock) return; Locked = R[0x64] != 0; Status = (byte)(R[0x64] & 0xFC); }
+        else if (c == 0xB9 && op == 0xD8) { int a = Addr(0x64); Touch(a); Erases++; busy = SlowErase; if (!Locked && a >> 16 != StuckErase) for (int i = 0; i < 0x10000; i++) Flash[a + i] = 0xFF; }
         else throw new Exception("unknown command " + c.ToString("X2") + "/" + op.ToString("X2"));
     }
     public byte[] ReadReg(byte r, int n)
     {
         var o = new byte[n];
         if (r == 0x70) { for (int i = 0; i < n; i++) { byte f = Flash[rp++ & 0x3FFFFF]; o[i] = first ? latch : f; latch = f; first = false; } if (BadRead) o[3] ^= 1; }
-        else if (r == 0x6F) o[0] = (byte)((Isp ? 0x80 : 0) | 0x10); else if (r == 0x60) o[0] = (byte)(R[r] & 0xFE); else o[0] = R[r];
+        else if (r == 0x6F) o[0] = (byte)((Isp ? 0x80 : 0) | 0x10); else if (r == 0x60) o[0] = (byte)(R[r] & 0xFE | (busy > 0 && busy-- > 0 ? 1 : 0)); else o[0] = R[r];
         return o;
     }
     public void Send(byte[] b)
@@ -130,7 +132,7 @@ static class FlashTest
         if (a.Length > 1 && a[1] != "-")
         {
             Chip v = New(old), m = New(old); uint r = RunVendor(a[1], v, stockPath);
-            var isp = Open(m); isp.ExtraVerify = false; isp.Enter(); isp.Flash(stock, delegate { }); isp.Restart();
+            var isp = Open(m); isp.ExtraVerify = false; isp.Enter(); isp.Flash(stock, delegate { }, delegate { }); isp.Restart();
             int d = 0; while (d < v.Trace.Count && d < m.Trace.Count && v.Trace[d] == m.Trace[d]) d++;
             Ok(r == 0 && Same(v.Flash, 0x200000, stock), "vendor DLL flashes the simulated chip");
             Ok(v.Trace.Count == m.Trace.Count && d == v.Trace.Count, "all " + v.Trace.Count + " register writes identical to the vendor's");
@@ -142,22 +144,31 @@ static class FlashTest
             var all = new byte[0x400000]; for (int b = 0; b < 64; b++) Array.Copy(i.ReadBank(b), 0, all, b << 16, 65536);
             Guard.Backup(all); Guard.SameMonitor(i, all); i.Restart();
             Ok(Same(all, 0, before) && Same(c.Flash, 0, before) && c.Erases + c.Pages == 0 && c.Locked && c.Restarted, "backup is exact and writes nothing");
-            i.Flash(mod, delegate { });
+            i.Flash(mod, delegate { }, delegate { });
             Ok(Same(c.Flash, 0x200000, mod) && c.Locked, "flash with extra checks");
             Ok(Same(c.Flash.Take(0x200000).ToArray(), 0, before.Take(0x200000).ToArray()) && Same(c.Flash, 0x3F0000, before.Skip(0x3F0000).ToArray()) && c.Lowest == 0x200000 && c.Highest < 0x3F0000, "lower 2 MB and last bank untouched");
         }
         { Chip c = New(old); c.BadRead = true; var i = Open(c); i.Enter(); Ok(Throws(delegate { i.ReadBank(0); }), "misread is detected"); }
-        { Chip c = New(old); c.CorruptPages = 2; var i = Open(c); i.Enter(); i.Flash(mod, delegate { }); Ok(Same(c.Flash, 0x200000, mod), "corrupted page is caught and rewritten"); }
-        { Chip c = New(old); c.CorruptPages = 1 << 30; var i = Open(c); i.Enter(); Ok(Throws(delegate { i.Flash(mod, delegate { }); }) && !c.Restarted && c.Flash[0x200000] == 0xFF, "permanent failure stops, no restart, first bank left blank"); }
-        { Chip c = New(old); c.StuckErase = 0x25; var i = Open(c); i.Enter(); Ok(Throws(delegate { i.Flash(mod, delegate { }); }), "failed erase stops"); }
+        { Chip c = New(old); c.CorruptPages = 2; var i = Open(c); i.Enter(); i.Flash(mod, delegate { }, delegate { }); Ok(Same(c.Flash, 0x200000, mod), "corrupted page is caught and rewritten"); }
+        { Chip c = New(old); c.CorruptPages = 1 << 30; var i = Open(c); i.Enter(); Ok(Throws(delegate { i.Flash(mod, delegate { }, delegate { }); }) && !c.Restarted && c.Flash[0x200000] == 0xFF, "permanent failure stops, no restart, first bank left blank"); }
+        { Chip c = New(old); c.StuckErase = 0x25; var i = Open(c); i.Enter(); Ok(Throws(delegate { i.Flash(mod, delegate { }, delegate { }); }), "failed erase stops"); }
+        {
+            Chip c = New(old); c.SneakyAt = 0x2A0500; c.SneakyTimes = 1; var i = Open(c); i.Enter(); int seen = 0; i.Flash(mod, delegate { }, delegate(int n) { seen = n; });
+            Ok(c.SneakyTimes == 0 && Same(c.Flash, 0x200000, mod) && c.Locked && seen == 31 && c.Erases == 32 + 3, "damage the chip's checksum cannot see is found by reading back, and repaired");
+            c = New(old); c.SneakyAt = 0x200500; c.SneakyTimes = 2; i = Open(c); i.Enter(); i.Flash(mod, delegate { }, delegate { }); Ok(c.SneakyTimes == 0 && Same(c.Flash, 0x200000, mod), "the same in the first bank");
+            c = New(old); c.SneakyAt = 0x2A0500; c.SneakyTimes = 1 << 30; i = Open(c); i.Enter(); Ok(Throws(delegate { i.Flash(mod, delegate { }, delegate { }); }) && !c.Restarted, "the same, permanent: stops, no restart");
+            c = New(old); byte[] was = (byte[])c.Flash.Clone(); c.KeepLock = true; i = Open(c); i.Enter(); bool began = false;
+            Ok(Throws(delegate { i.Flash(mod, delegate { began = true; }, delegate { }); }) && !began && c.Erases + c.Pages == 0 && Same(c.Flash, 0, was), "chip stays write-protected: stops before the first erase");
+            c = New(old); c.SlowErase = 1500; i = Open(c); i.Enter(); i.Flash(mod, delegate { }, delegate { }); Ok(Same(c.Flash, 0x200000, mod) && c.Erases == 32, "slow erase is waited for");
+        }
         {
             Chip c = New(old); byte[] bak = (byte[])c.Flash.Clone(); c.FailAfterPages = 2000; var i = Open(c); i.Enter();
-            bool t = Throws(delegate { i.Flash(mod, delegate { }); }); c.FailAfterPages = -1; var j = Open(c); 
+            bool t = Throws(delegate { i.Flash(mod, delegate { }, delegate { }); }); c.FailAfterPages = -1; var j = Open(c); 
             j.Enter(); Guard.SameMonitor(j, bak);
             // a reconnect may leave half a page in the chip's buffer; the simulator clears it
             typeof(Chip).GetField("buf", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(c, new List<byte>());
-            j.Flash(stock, delegate { }); Ok(t && Same(c.Flash, 0x200000, stock), "unplugged midway, then resumed with stock");
-            j.Flash(mod, delegate { }); int wrote = c.Erases + c.Pages; Guard.SameMonitor(j, bak);
+            j.Flash(stock, delegate { }, delegate { }); Ok(t && Same(c.Flash, 0x200000, stock), "unplugged midway, then resumed with stock");
+            j.Flash(mod, delegate { }, delegate { }); int wrote = c.Erases + c.Pages; Guard.SameMonitor(j, bak);
             Ok(Same(c.Flash, 0x200000, mod) && c.Erases + c.Pages == wrote, "backup still accepted after flashing another image");
             c.Flash[5] ^= 1; bool boot = Throws(delegate { Guard.SameMonitor(j, bak); }); c.Flash[5] ^= 1;
             bool serial = true; foreach (int at in new[] { 0x1F0000, 0x1F004D, 0x1F8000, 0x1FFFFF }) { c.Flash[at] ^= 1; serial &= Throws(delegate { Guard.SameMonitor(j, bak); }); c.Flash[at] ^= 1; }

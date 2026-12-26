@@ -68,7 +68,7 @@ Without the `hdr_brightness_restore` patch, a workaround is to set the SDR brigh
 
 ### Effects of `sleepapcs`
 
-- If you wake the PC during APCS, the screen stays dark until it finishes, about 5 minutes 20 seconds at most. By the code, the power button cancels it and the monitor turns back on about 3 seconds later.
+- If you wake the PC during APCS, the screen stays dark until it finishes, about 5 minutes 20 seconds at most, plus a 5-second pause that keeps the panel's supply from being switched straight back on. By the code, the power button cancels it and the monitor turns back on about 3 seconds later.
 - Any signal loss long enough to put the monitor to sleep can start it, including a slow reboot or an unplugged cable.
 - If the cycle is interrupted, APCS stays due and is tried again at the next sleep.
 - AOCS is not started this way. Neither is APCS when software puts the monitor to sleep with a DDC/CI power command.
@@ -91,19 +91,22 @@ python tools/patch_f08.py F08.bin patched.bin
 
 This applies all five patches. `--only`, with names separated by commas, applies just some of them. The dimming is adjustable with `--asc-minutes 10,20,30` and `--asc-floor 30`. The tool checks the original bytes before changing them, prints every change, and will not overwrite an existing file.
 
-With all patches and the default dimming settings, 185 bytes change and the SHA-256 of the result is:
+With all patches and the default dimming settings, 186 bytes change and the SHA-256 of the result is:
 
 ```
-b12f2de5601e71f8297cc614ea3c6d36aad8c235f628a12575cd5b91e2033f84
+2efd51e70f218a08a711ed54c4deddc36c32640ab5561fcc3ec12f164343d057
 ```
+
+**Do not flash an earlier build** (SHA-256 starting `b12f2de5`). It had patch code at addresses FF00-FFFF, a range that no code bank of F05, F06 or F08 uses. If the processor cannot run code there, the monitor would crash when switching to HDR or going to sleep. The patcher and the emulator now reject code in that range, and `fo48uflash` refuses that build.
 
 The byte-level changes are listed in [`patched/`](patched/).
 
 ### Unknown before flashing
 
-- Whether the main firmware checks itself anywhere. The start-up code that chooses it checks only two bytes, which the patches do not change.
+- Whether the main firmware checks itself anywhere. No such check was found in the code, and the start-up code that chooses it checks only two bytes, which the patches do not change.
 - Whether the fallback firmware works in practice after a failed flash.
-- Whether the real panel wakes correctly after APCS followed by sleep.
+- Whether the real panel wakes correctly after APCS followed by sleep. In the emulator, the power and panel sequence ends in the same state as on stock firmware, whether the signal returns at once or later.
+- Whether a PC that wakes during APCS is noticed right after it. By the code, the sleeping monitor keeps checking its inputs. If it stays dark, press the power button.
 
 ## Flasher
 
@@ -118,7 +121,7 @@ fo48uflash flash  NEW.bin --backup my-monitor.bin
 
 `usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, then `backup`. Do not share the backup file: it contains your monitor's serial number and possibly other data unique to it. Test flashing with stock F08 before trying a patched image.
 
-`flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the first 2 MB of the backup matches the connected monitor. Flashing never changes that part, so one backup keeps working whatever firmware is installed. The backup is there for safety: `fo48uflash` cannot write it back, and to return to stock you flash the stock F08 file. Each bank is checked after writing and retried up to three times. If it fails, **leave the monitor powered** and run the same command with `--resume`.
+`flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the first 2 MB of the backup matches the connected monitor. Flashing never changes that part, so one backup keeps working whatever firmware is installed. The backup is there for safety: `fo48uflash` cannot write it back, and to return to stock you flash the stock F08 file. Each bank is checked after writing and retried up to three times. At the end everything is read back and compared byte by byte, because the chip's 8-bit checksum misses about 1 in 256 errors. Expect roughly 40 minutes in total; this is an estimate, as no real flash has been done yet. Close other programs that control the monitor, such as OSD Sidekick, or the USB device will not open. If it fails, **leave the monitor powered** and run the same command with `--resume`.
 
 What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07). Gigabyte's standalone FO48U updater, `FWUPD`, has a separate build of that library; reading its code shows the same sequence and the same mode (type 2):
 
@@ -133,7 +136,9 @@ What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06
 ```
 python tools/test_patches.py F08.bin                             # ddcci_brightness, prompt, asc
 python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
+python tools/test_sleep_wake.py F08.bin                          # sleepapcs, through the real power code: sleep, wake
 python tools/test_hdr_brightness_restore.py F08.bin              # hdr_brightness_restore
+python tools/test_image.py F08.bin patched.bin                   # static checks of a patched image
 python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
 pwsh tools/test_flash.ps1 -Firmware F08.bin                      # flasher, on a simulated chip
 python tools/test_model.py F08.bin F06.bin                       # the flasher's model check (F06 optional)

@@ -10,6 +10,7 @@ sleepapcs               when the monitor goes to sleep after losing the signal a
 hdr_brightness_restore  when the picture goes back to HDR, set the HDR brightness (stock: stays at the SDR one)
 """
 import argparse, hashlib
+LAST = 0xFEFF     # no F05, F06 or F08 bank has code above this address, so the chip may not run code there
 SHA = '3dd2e95afce675d3b299dc29bffa1bf43aaee5efdad12d88a562442804bfdf5f'
 H = bytes.fromhex
 
@@ -45,21 +46,22 @@ def patches(minutes, floor):
             'cf' 'c3' '9f' '4002' '2f' 'ff' '7e00' '022a04' % (floor, floor)),
     ],
     'sleepapcs': [
-        # event 6 "no signal -> sleep" ends with R7=3; LJMP 934C (request power state 3). Detour it.
-        (0x12, 0x915B, '02934c', '02ff00'),
-        (0x12, 0xFF00, 'ff' * 61,
-            '90d12d' 'e0' '30e031'          # APCS not due -> sleep
-            '120e86' 'bf022b'               # power state is not "on" -> sleep
-            # verbatim copy of stock 92C6-92ED: run APCS; done: clear due, last-run=now, count+1;
-            # aborted/timed out: stays due. Then save settings and cut panel power.
-            '7f1e12936b501712e5bd700690d130e004f090d644e0b45a0c129388800790d12de04401f0129355'
-            '122b0c'                        # close the APCS message (stock powers off instead)
-            '7f03' '02934c'),               # sleep
+        # event 6 "no signal -> sleep". Same steps as stock, written shorter to make room for a jump to bank 13.
+        (0x12, 0x9148, '7002800a' '7f01' '122e6c' '400302934f' '122b0c' '7f0302934c',
+                       '6007'     '7f01' '122e6c' '50e4'       '122b0c' '9098b0020cd9' '00000000'),
+        (0x13, 0x98B0, 'ff' * 43,
+            '90d12d' 'e0' '30e013'          # APCS not due -> sleep
+            '120e86' 'bf020d'               # power state is not "on" -> sleep
+            '1298d5'                        # run the stock power-button APCS (12:92C6), which ends by requesting "off"
+            '7f88' '7e13' '12292c'          # that cut the panel's supply: wait 5 s, in case a signal turns it on again at once
+            '122b0c'                        # close the APCS message
+            '7f03' '122932' 'e490d35ef0' '22'   # request "sleep" instead, clear the event (as stock 12:934C)
+            '9092c6020cc6'),                # call into bank 12
     ],
     'hdr_brightness_restore': [
         # end of "apply HDR picture settings" (13:8190). The SDR version (13:782B) sets the brightness, this one does not.
-        (0x13, 0x81FF, '028de1', '02ff00'),
-        (0x13, 0xFF00, 'ff' * 19,
+        (0x13, 0x81FF, '028de1', '029890'),
+        (0x13, 0x9890, 'ff' * 19,
             '128de1'                        # the stock tail call
             '12297a' '500a'                 # main picture not HDR -> leave the brightness alone
             '90d13b' 'e0' 'ff' '7e00' '022a04' '22'),
@@ -71,6 +73,7 @@ def apply(img, groups, minutes=(10, 20, 30), floor=30, log=None):
         for bank, addr, old, new in patches(minutes, floor)[g]:
             old, new = H(old), H(new); o = bank * 65536 + addr
             assert len(old) == len(new), (g, hex(addr), len(old), len(new))
+            assert addr + len(new) - 1 <= LAST, (g, hex(addr))
             assert img[o:o+len(old)] == old, '%s: unexpected bytes at %02X:%04X: %s' % (g, bank, addr, img[o:o+len(old)].hex())
             img[o:o+len(new)] = new
             if log: log('%-22s %02X:%04X (file 0x%06X)  %s -> %s' % (g, bank, addr, o, old.hex(), new.hex()))

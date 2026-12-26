@@ -70,8 +70,9 @@ public class UsbReports : IReports
         List<string> all = Find();
         if (all.Count == 0) throw new IspException("The monitor's USB control device (0BDA:1100) was not found.\r\nConnect the monitor's USB upstream port to this PC.");
         if (all.Count > 1) throw new IspException("Found " + all.Count + " Realtek monitor control devices. Unplug the others so only the FO48U is connected.");
-        handle = CreateFileW(all[0], 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-        if (handle == new IntPtr(-1)) throw new IspException("Could not open the USB control device (error " + Marshal.GetLastWin32Error() + "). Close OSD Sidekick if it is running.");
+        // Opened for this program alone: another one talking to the monitor at the same time could mix up the replies
+        handle = CreateFileW(all[0], 0xC0000000, 0, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) throw new IspException("Could not open the USB control device (error " + Marshal.GetLastWin32Error() + "). Close OSD Sidekick, Gigabyte Control Center and any other program that controls the monitor.");
         try
         {
             var a = new Attr { Size = Marshal.SizeOf(typeof(Attr)) }; IntPtr pp; var caps = new ushort[32];
@@ -253,7 +254,7 @@ public class Isp
     {
         if (bank < UserBase || bank >= UserBase + UserBanks) throw new InvalidOperationException("bank outside the firmware area");
         Address(0x64, bank * Bank); Write(0x60, 0xB8); Write(0x61, 0xD8); Write(0x60, 0xB9);
-        Need(Wait(0x60, 1, 0, 600), "erasing bank " + bank.ToString("X2"));
+        Need(Wait(0x60, 1, 0, 3000), "erasing bank " + bank.ToString("X2"));     // chips of this kind may take over a second
         if (Crc(bank * Bank, Bank) != 0xDE) throw new IspException("Bank " + bank.ToString("X2") + " did not erase.");
     }
     void Program(int bank, byte[] img, int at)
@@ -277,12 +278,29 @@ public class Isp
         if (!ok) throw new IspException("Bank " + bank.ToString("X2") + " failed its checksum after writing.");
     }
     // First bank erased first and written last, as the vendor does. On an exception the monitor is left in programming mode.
-    public void Flash(byte[] img, Action<int> progress)
+    // written(0) is called just before the first erase: until then nothing has changed.
+    public void Flash(byte[] img, Action<int> written, Action<int> compared)
     {
         if (img.Length != UserBanks * Bank) throw new ArgumentException("image size");
-        EnableWrites(); Retry(delegate { Erase(UserBase); });
-        for (int n = UserBanks - 1; n >= 0; n--) { int b = n; Retry(delegate { FlashBank(b, img); }); progress(UserBanks - n); }
+        EnableWrites();
+        if (ExtraVerify && (Status()[0] & 0x7C) != 0) throw new IspException("The flash chip stayed write-protected.");
+        written(0); Retry(delegate { Erase(UserBase); });
+        for (int n = UserBanks - 1; n >= 0; n--) { int b = n; Retry(delegate { FlashBank(b, img); }); written(UserBanks - n); }
+        if (ExtraVerify) for (int n = UserBanks - 1; n >= 0; n--) { Compare(n, img); compared(UserBanks - n); }
         WriteStatus(false);
+    }
+    // Reads a bank back and compares every byte. The chip's CRC-8 alone misses 1 in 256 damaged places, however small
+    // the pieces it is taken over. A bad bank is written again, with the first bank erased meanwhile.
+    void Compare(int n, byte[] img)
+    {
+        for (int t = 0; ; t++)
+        {
+            byte[] b = ReadBank(UserBase + n); int i = 0; while (i < Bank && b[i] == img[n * Bank + i]) i++;
+            if (i == Bank) return;
+            if (t == 2) throw new IspException("Bank " + (UserBase + n).ToString("X2") + " reads back differently from the file.");
+            if (n != 0) { Retry(delegate { Erase(UserBase); }); Retry(delegate { FlashBank(n, img); }); }
+            Retry(delegate { FlashBank(0, img); });
+        }
     }
     static void Retry(Action a) { for (int t = 0; ; t++) try { a(); return; } catch (IspException) { if (t == 2) throw; Thread.Sleep(50); } }
 }

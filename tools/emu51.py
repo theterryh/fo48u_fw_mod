@@ -34,7 +34,9 @@ class Emu:
     def sub(s,v):
         a=s.A;t=a-v-s.C;s.C=t<0;s.s[0x50]=s.s[0x50]&~4|(4 if ((a^v)&(a^t)&128) else 0);s.A=t
     def step(s):
-        pc=s.pc;o=s.code(pc);n=LEN[o];b=[s.code(pc+k) for k in range(n)];s.pc=pc+n&0xffff
+        pc=s.pc;o=s.code(pc);n=LEN[o]
+        assert pc+n<=0xFF00,'code above FEFF at %02X:%04X (stock firmware never has any there)'%(s.bank,pc)
+        b=[s.code(pc+k) for k in range(n)];s.pc=pc+n&0xffff
         h,l=o>>4,o&15
         def J(v): s.pc=s.pc+(v^128)-128&0xffff
         if l==1:

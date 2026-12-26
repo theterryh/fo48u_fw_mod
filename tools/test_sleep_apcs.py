@@ -4,8 +4,8 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from emu51 import Emu
 from patch_f08 import apply
 stock=open(sys.argv[1],'rb').read()
-only=apply(stock,['sleepapcs']); every=apply(stock,['ddcci_brightness','prompt','asc','sleepapcs'])
-assert only[0x1292C6:0x1292EE]==only[0x12FF0D:0x12FF35]      # copied block is the stock code
+only=apply(stock,['sleepapcs']); every=apply(stock,['ddcci_brightness','prompt','asc','sleepapcs','hdr_brightness_restore'])
+assert only[0x1292C6:0x129388]==every[0x1292C6:0x129388]==stock[0x1292C6:0x129388]      # the APCS run itself is untouched
 # D8F9: high nibble = current state (0/1 off, 2 on, 3 sleep), low nibble = requested state
 def run(img,ev,due,cur=2,outcome='done',count=136,hours=5598,nv=0,pending=0,d180=0,nosig=1):
     e=Emu(img);log=e.log=[];rnd=random.Random(1)
@@ -52,7 +52,7 @@ for img in(only,every):
                 assert ran(r) and r['req']==3 and r['due']==due&2 and r['count']==count+1 and r['last']==5598 and r['ev']==0 and r['power']==(0,0),r
                 assert ('nvcount' in r['log'])==(nv==0x5A) and r['log'][-1]=='osdclose'
                 # same steps, and bookkeeping, as the stock power-button run, which ends in "off"
-                assert r['log'][1:-1]==p['log'] and p['req']==1 and all(r[k]==p[k] for k in('due','count','last','power','ticks'))
+                assert r['log'][1:-1]==p['log'] and p['req']==1 and all(r[k]==p[k] for k in('due','count','last','power')) and r['ticks']==p['ticks']+1    # + the 5 s pause
     # interrupted or timed out: still due, not counted, sleeps (no loop)
     for o in('button','timeout'):
         r=run(img,6,1,outcome=o);assert ran(r) and r['req']==3 and r['due']==1 and r['count']==136 and r['last']==7

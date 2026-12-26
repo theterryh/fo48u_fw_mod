@@ -10,8 +10,8 @@ asc                    0D:C313 (file 0x0DC313)  7b9a7a997999783e -> 7b007a007900
 asc                    0D:C338 (file 0x0DC338)  500712c11c7433800790d12712c11fe4 -> 500512c11c800690d12712c11f743300
 asc                    0D:C3DE (file 0x0DC3DE)  122a04 -> 02fedb
 asc                    0D:FEDB (file 0x0DFEDB)  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff -> c00712facbd00790d127500390d13be0b41e004002741ecfc39f40022fff7e00022a04
-sleepapcs              12:915B (file 0x12915B)  02934c -> 02ff00
-sleepapcs              12:FF00 (file 0x12FF00)  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff -> 90d12de030e031120e86bf022b7f1e12936b501712e5bd700690d130e004f090d644e0b45a0c129388800790d12de04401f0129355122b0c7f0302934c
-hdr_brightness_restore 13:81FF (file 0x1381FF)  028de1 -> 02ff00
-hdr_brightness_restore 13:FF00 (file 0x13FF00)  ffffffffffffffffffffffffffffffffffffff -> 128de112297a500a90d13be0ff7e00022a0422
-sha256 b12f2de5601e71f8297cc614ea3c6d36aad8c235f628a12575cd5b91e2033f84
+sleepapcs              12:9148 (file 0x129148)  7002800a7f01122e6c400302934f122b0c7f0302934c -> 60077f01122e6c50e4122b0c9098b0020cd900000000
+sleepapcs              13:98B0 (file 0x1398B0)  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff -> 90d12de030e013120e86bf020d1298d57f887e1312292c122b0c7f03122932e490d35ef0229092c6020cc6
+hdr_brightness_restore 13:81FF (file 0x1381FF)  028de1 -> 029890
+hdr_brightness_restore 13:9890 (file 0x139890)  ffffffffffffffffffffffffffffffffffffff -> 128de112297a500a90d13be0ff7e00022a0422
+sha256 2efd51e70f218a08a711ed54c4deddc36c32640ab5561fcc3ec12f164343d057

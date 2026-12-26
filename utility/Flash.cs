@@ -12,7 +12,10 @@ public static class Guard
     static readonly Dictionary<string, string> Known = new Dictionary<string, string> {
         { Stock, "stock F08" },
         { "3ac6f4c0fdd70b506f8bcd3497cb8f9d115d425af4cf999a5997b802802bf1fc", "stock F06" },
-        { "b12f2de5601e71f8297cc614ea3c6d36aad8c235f628a12575cd5b91e2033f84", "F08 + ddcci_brightness+prompt+asc+sleepapcs+hdr_brightness_restore" } };
+        { "2efd51e70f218a08a711ed54c4deddc36c32640ab5561fcc3ec12f164343d057", "F08 + ddcci_brightness+prompt+asc+sleepapcs+hdr_brightness_restore" } };
+
+    // The first published build. It has code at FF00-FFFF, which no stock bank uses, so the processor may not be able to run it.
+    public const string Withdrawn = "b12f2de5601e71f8297cc614ea3c6d36aad8c235f628a12575cd5b91e2033f84";
 
     public static string Sha(byte[] d) { using (var s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(d)).Replace("-", "").ToLowerInvariant(); }
     static bool Has(byte[] d, int from, string s)
@@ -25,7 +28,8 @@ public static class Guard
     {
         if (d.Length != Isp.UserBanks * Isp.Bank) throw new IspException("Not an FO48U firmware image: wrong size.");
         if (!Has(d, 0, "FO48U   RTD2718")) throw new IspException("Not an FO48U firmware image: model name missing.");
-        string h = Sha(d), name; if (Known.TryGetValue(h, out name)) return name;
+        string h = Sha(d), name; if (h == Withdrawn) throw new IspException("This is a withdrawn build of the patched image that may crash the monitor. Build a new one with tools/patch_f08.py.");
+        if (Known.TryGetValue(h, out name)) return name;
         if (typedHash != null && typedHash.ToLowerInvariant() == h) return "unlisted image " + h;
         throw new IspException("This image is not on the known list. Its SHA-256 is\r\n  " + h + "\r\nIf you built it yourself, add: --sha256 " + h);
     }
@@ -102,7 +106,7 @@ Use a second screen for flash. A failed flash may permanently brick the monitor.
                 Console.WriteLine();
                 if (c == "flash")
                 {
-                    Console.WriteLine("Image: " + name + "\r\nTHIS CAN PERMANENTLY BRICK THE MONITOR. Do not switch off or unplug the monitor or the PC until it finishes.");
+                    Console.WriteLine("Image: " + name + "\r\nTHIS CAN PERMANENTLY BRICK THE MONITOR. Do not switch off or unplug the monitor or the PC, or close this window, until it finishes (about 40 minutes).");
                     if (!Confirm("FLASH")) { Console.WriteLine("Cancelled, nothing sent."); return 1; }
                 }
                 else
@@ -140,9 +144,13 @@ Use a second screen for flash. A failed flash may permanently brick the monitor.
                     else
                     {
                         Say("Comparing the monitor with the backup..."); Guard.SameMonitor(isp, bak);
-                        Say("Writing " + name); writing = true;
-                        isp.Flash(img, delegate(int n) { Say(n + " / " + Isp.UserBanks + " banks written and checked"); });
-                        writing = false; Say("Finished. Every bank matches the file.");
+                        Say("Writing " + name);
+                        isp.Flash(img, delegate(int n)
+                        {
+                            writing = true; if (n > 0) Say(n + " / " + Isp.UserBanks + " banks written, checksums match");
+                            if (n == Isp.UserBanks) Say("Reading everything back to compare every byte. This takes about 17 minutes.");
+                        }, delegate(int n) { Say(n + " / " + Isp.UserBanks + " banks read back and identical"); });
+                        writing = false; Say("Finished. Every byte matches the file.");
                     }
                     entered = false; isp.Restart(); Say("Restart command sent. If the monitor does not come back within a minute, disconnect its power for a minute.");
                     return 0;
