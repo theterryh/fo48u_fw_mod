@@ -227,18 +227,17 @@ public class Isp
         var o = new byte[n]; for (int i = 0; i < n; i += Chunk) Array.Copy(Read(0x70, Chunk), 0, o, i, Chunk);
         o[0] = first; return o;
     }
+    byte[] ReadChecked(int start, int n)
+    {
+        for (int t = 0; ; t++)
+        {
+            byte[] b = ReadRange(start, n); if (Crc8(b, 0, n) == Crc(start, n)) return b;
+            if (t == 2) throw new IspException("Flash read at " + start.ToString("X6") + " does not match the chip's checksum.");
+        }
+    }
     public byte[] ReadBank(int bank)
     {
-        var o = new byte[Bank];
-        for (int s = 0; s < Bank; s += Sub)
-        {
-            for (int t = 0; ; t++)
-            {
-                byte[] b = ReadRange(bank * Bank + s, Sub);
-                if (Crc8(b, 0, Sub) == Crc(bank * Bank + s, Sub)) { Array.Copy(b, 0, o, s, Sub); break; }
-                if (t == 2) throw new IspException("Flash read at " + (bank * Bank + s).ToString("X6") + " does not match the chip's checksum.");
-            }
-        }
+        var o = new byte[Bank]; for (int s = 0; s < Bank; s += Sub) Array.Copy(ReadChecked(bank * Bank + s, Sub), 0, o, s, Sub);
         return o;
     }
 
@@ -253,7 +252,10 @@ public class Isp
     void Erase(int bank)
     {
         if (bank < UserBase || bank >= UserBase + UserBanks) throw new InvalidOperationException("bank outside the firmware area");
-        Address(0x64, bank * Bank); Write(0x60, 0xB8); Write(0x61, 0xD8); Write(0x60, 0xB9);
+        Address(0x64, bank * Bank); Write(0x60, 0xB8); Write(0x61, 0xD8);
+        // If the address did not arrive, the chip would erase wherever the last command pointed, possibly the start-up firmware
+        if (ExtraVerify && Read(0x64) != bank) throw new IspException("The erase address did not reach the chip.");
+        Write(0x60, 0xB9);
         Need(Wait(0x60, 1, 0, 3000), "erasing bank " + bank.ToString("X2"));     // chips of this kind may take over a second
         if (Crc(bank * Bank, Bank) != 0xDE) throw new IspException("Bank " + bank.ToString("X2") + " did not erase.");
     }
@@ -277,6 +279,37 @@ public class Isp
         for (int s = 0; ExtraVerify && ok && s < Bank; s += Sub) ok = Crc(bank * Bank + s, Sub) == Crc8(img, n * Bank + s, Sub);
         if (!ok) throw new IspException("Bank " + bank.ToString("X2") + " failed its checksum after writing.");
     }
+    // Retries start here, so a normal flash sends exactly what the vendor's does.
+    void WriteBank(int n, byte[] img)
+    {
+        bool again = false; Retry(delegate { if (again) AlignBuffer(UserBase + n); again = true; FlashBank(n, img); });
+    }
+    // A transfer that fails partway through a page can leave data in the chip's page buffer, which would shift every page
+    // written after it. How this chip empties the buffer is not known, so the result is measured: test pages are written to
+    // the bank, which has to be rewritten anyway, and read back.
+    void AlignBuffer(int bank)
+    {
+        Erase(bank); Write(0x6D, 2); Write(0x71, 0xFF); Write(0x64, (byte)bank); Write(0x66, 0);
+        var test = new byte[Page]; for (int i = 0; i < Page; i++) test[i] = (byte)i;
+        for (int p = 0; p < 4; p++)
+        {
+            // The first page fills up and writes out whatever is left over. A full buffer accepts nothing until it is written.
+            Write(0x65, (byte)p);
+            if ((Read(0x6F) & 0x10) != 0) try { Load(test, Page); } catch (IspException) { if (p > 0) throw; }
+            else if (p > 0) throw new IspException("The chip's page buffer stays full.");
+            Write(0x6F, 0xA0); Need(Wait(0x6F, 0x20, 0, 600), "emptying the page buffer"); if (p == 0) continue;
+            byte[] b = ReadChecked(bank * Bank + (p << 8), Page); int shift = b[0];
+            for (int i = 0; i < Page; i++) if (b[i] != (byte)(shift + i)) throw new IspException("The chip's page buffer returns wrong data.");
+            if (shift == 0) return;
+            Load(test, shift);      // the buffer wraps around, so this many more bytes bring it back to its start
+            Write(0x64, (byte)bank); Write(0x66, 0);
+        }
+        throw new IspException("The chip's page buffer stays out of step.");
+    }
+    void Load(byte[] d, int n)
+    {
+        for (int c = 0; c < n; c += Chunk) { var b = new byte[Math.Min(Chunk, n - c) + 1]; b[0] = 0x70; Array.Copy(d, c, b, 1, b.Length - 1); Write(b); }
+    }
     // First bank erased first and written last, as the vendor does. On an exception the monitor is left in programming mode.
     // written(0) is called just before the first erase: until then nothing has changed.
     public void Flash(byte[] img, Action<int> written, Action<int> compared)
@@ -284,10 +317,15 @@ public class Isp
         if (img.Length != UserBanks * Bank) throw new ArgumentException("image size");
         EnableWrites();
         if (ExtraVerify && (Status()[0] & 0x7C) != 0) throw new IspException("The flash chip stayed write-protected.");
+        if (ExtraVerify)
+        {
+            Address(0x64, UserBase * Bank);
+            if (Read(0x64) != UserBase) throw new IspException("The erase address could not be read back from the chip, so erasing is not safe.");
+        }
         written(0); Retry(delegate { Erase(UserBase); });
-        for (int n = UserBanks - 1; n >= 0; n--) { int b = n; Retry(delegate { FlashBank(b, img); }); written(UserBanks - n); }
+        for (int n = UserBanks - 1; n >= 0; n--) { WriteBank(n, img); written(UserBanks - n); }
         if (ExtraVerify) for (int n = UserBanks - 1; n >= 0; n--) { Compare(n, img); compared(UserBanks - n); }
-        WriteStatus(false);
+        Retry(delegate { WriteStatus(false); });
     }
     // Reads a bank back and compares every byte. The chip's CRC-8 alone misses 1 in 256 damaged places, however small
     // the pieces it is taken over. A bad bank is written again, with the first bank erased meanwhile.
@@ -295,11 +333,11 @@ public class Isp
     {
         for (int t = 0; ; t++)
         {
-            byte[] b = ReadBank(UserBase + n); int i = 0; while (i < Bank && b[i] == img[n * Bank + i]) i++;
+            byte[] b = null; Retry(delegate { b = ReadBank(UserBase + n); }); int i = 0; while (i < Bank && b[i] == img[n * Bank + i]) i++;
             if (i == Bank) return;
             if (t == 2) throw new IspException("Bank " + (UserBase + n).ToString("X2") + " reads back differently from the file.");
-            if (n != 0) { Retry(delegate { Erase(UserBase); }); Retry(delegate { FlashBank(n, img); }); }
-            Retry(delegate { FlashBank(0, img); });
+            if (n != 0) { Retry(delegate { Erase(UserBase); }); WriteBank(n, img); }
+            WriteBank(0, img);
         }
     }
     static void Retry(Action a) { for (int t = 0; ; t++) try { a(); return; } catch (IspException) { if (t == 2) throw; Thread.Sleep(50); } }

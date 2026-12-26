@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 class Chip : IReports
 {
@@ -13,31 +14,40 @@ class Chip : IReports
     public int SneakyAt = -1, SneakyTimes = 0, SlowErase = 0; public bool KeepLock = false; int busy = 0;
     byte latch = 0xFF; bool first = false;   // a real FO48U (chip C8-40-16) returns the previous byte in place of the first one after each read command
     public byte Status = 0xFC; public bool DropOnRestart = false;
-    public int Erases = 0, Pages = 0; byte[] reply; int rp; List<byte> buf = new List<byte>();
+    public int Erases = 0, Pages = 0, FirstErase = -1; byte[] reply; int rp;
     public int OutLength { get { return 193; } } public int InLength { get { return 193; } }
+    // The page buffer. Nobody has documented what this chip does with a half-filled one, so every plausible behaviour is simulated.
+    public enum Buffer { StartResets, KeepsRunning, RefusesWhenFull }
+    public Buffer Mode = Buffer.StartResets; byte[] sram = new byte[256]; int pos = 0, sent = 0;
+    void Load(byte b) { sent++; if (Mode == Buffer.RefusesWhenFull && pos == 256) return; sram[pos & 255] = b; pos = Mode == Buffer.RefusesWhenFull ? pos + 1 : (pos + 1) & 255; }
+    // One transfer that goes wrong. Lost: not delivered. Late: delivered, but reported as failed. Half: page data cut off partway.
+    // Silent: a write that is lost without an error. Unplug: every later transfer fails too.
+    public enum Fault { Lost, Late, Half, Silent, Unplug }
+    public Fault Kind; public int FaultAt = -1, Sends = 0; public bool Faulted = false; public List<int> PageSends = new List<int>();
     int Addr(int r) { return R[r] << 16 | R[r + 1] << 8 | R[r + 2]; }
     public int Lowest = int.MaxValue, Highest = -1;
     void Touch(int a) { Lowest = Math.Min(Lowest, a); Highest = Math.Max(Highest, a); }
 
+    static readonly byte[] Table = Enumerable.Range(0, 256).Select(x => { for (int k = 0; k < 8; k++) x = (x & 0x80) != 0 ? (x << 1 ^ 7) & 0xFF : x << 1; return (byte)x; }).ToArray();
     public int WriteReg(byte[] d)
     {
         Trace.Add(BitConverter.ToString(d)); byte r = d[0];
-        if (r == 0x70) { if (d.Length != 65) throw new Exception("data size"); buf.AddRange(d.Skip(1)); return 0; }
+        if (r == 0x70) { if (d.Length != 65 && !Faulted) throw new Exception("data size"); for (int i = 1; i < d.Length; i++) Load(d[i]); return 0; }
         if (d.Length != 2) throw new Exception("write size"); byte v = d[1];
         if (r == 0x6F && (v & 0x80) != 0 && !Isp) { Isp = true; return 0; }
         if (!Isp) throw new Exception("not in programming mode");
         R[r] = v;
         if (r == 0x60 && (v & 1) != 0) Command(v, R[0x61]);
-        if (r == 0x6F && (v & 4) != 0) R[0x75] = global::Isp.Crc8(Flash, Addr(0x64), Addr(0x72) - Addr(0x64) + 1);
+        if (r == 0x6F && (v & 4) != 0) { int c = 0; for (int i = Addr(0x64); i <= Addr(0x72); i++) c = Table[c ^ Flash[i]]; R[0x75] = (byte)c; }
         if (r == 0x6F && (v & 0x20) != 0)
         {
-            if (FailAfterPages >= 0 && Pages >= FailAfterPages) throw new IspException("simulated USB unplug");
-            if (buf.Count != 256 || R[0x6D] != 2 || R[0x71] != 0xFF) throw new Exception("bad page program");
+            if (FailAfterPages >= 0 && Pages >= FailAfterPages) { Faulted = true; throw new IspException("simulated USB unplug"); }
+            if (sent != 256 && !Faulted || R[0x6D] != 2 || R[0x71] != 0xFF) throw new Exception("bad page program");
             int a = Addr(0x64); Touch(a); Pages++;
-            if (!Locked) for (int i = 0; i < 256; i++) Flash[a + i] &= buf[i];
+            if (!Locked) for (int i = 0; i < 256; i++) Flash[a + i] &= sram[i];
             if (CorruptPages > 0) { CorruptPages--; Flash[a + 7] ^= 0x10; }
             if (a == SneakyAt && SneakyTimes > 0) { SneakyTimes--; Flash[a + 10] ^= 0x01; Flash[a + 11] ^= 0x07; }   // damage that leaves every CRC-8 unchanged
-            buf.Clear();
+            sent = 0; if (Mode != Buffer.KeepsRunning) pos = 0;
         }
         if (r == 0xEE && v == 2) { Restarted = true; if (DropOnRestart) throw new IspException("USB write failed (error 31)."); }
         return 0;
@@ -49,17 +59,28 @@ class Chip : IReports
         else if (c == 0x5B && op == 0xAB) R[0x67] = 0x15;
         else if ((c == 0x47 || c == 0x5F) && op == 3) { rp = Addr(0x64); first = true; if (c == 0x5F) Array.Copy(Flash, rp, R, 0x67, 3); }
         else if (c == 0x69 && op == 1) { if (KeepLock) return; Locked = R[0x64] != 0; Status = (byte)(R[0x64] & 0xFC); }
-        else if (c == 0xB9 && op == 0xD8) { int a = Addr(0x64); Touch(a); Erases++; busy = SlowErase; if (!Locked && a >> 16 != StuckErase) for (int i = 0; i < 0x10000; i++) Flash[a + i] = 0xFF; }
-        else throw new Exception("unknown command " + c.ToString("X2") + "/" + op.ToString("X2"));
+        else if (c == 0xB9 && op == 0xD8) { int a = Addr(0x64); Touch(a); if (Erases++ == 0) FirstErase = Sends; busy = SlowErase; if (!Locked && a >> 16 != StuckErase) for (int i = 0; i < 0x10000; i++) Flash[a + i] = 0xFF; }
+        else if (!Faulted) throw new Exception("unknown command " + c.ToString("X2") + "/" + op.ToString("X2"));
     }
     public byte[] ReadReg(byte r, int n)
     {
         var o = new byte[n];
         if (r == 0x70) { for (int i = 0; i < n; i++) { byte f = Flash[rp++ & 0x3FFFFF]; o[i] = first ? latch : f; latch = f; first = false; } if (BadRead) o[3] ^= 1; }
-        else if (r == 0x6F) o[0] = (byte)((Isp ? 0x80 : 0) | 0x10); else if (r == 0x60) o[0] = (byte)(R[r] & 0xFE | (busy > 0 && busy-- > 0 ? 1 : 0)); else o[0] = R[r];
+        else if (r == 0x6F) o[0] = (byte)((Isp ? 0x80 : 0) | (pos == 256 ? 0 : 0x10)); else if (r == 0x60) o[0] = (byte)(R[r] & 0xFE | (busy > 0 && busy-- > 0 ? 1 : 0)); else o[0] = R[r];
         return o;
     }
     public void Send(byte[] b)
+    {
+        int at = Sends++; bool page = b[2] == 0xC6 && b[65] == 0x70; if (page) PageSends.Add(at);
+        if (FaultAt >= 0 && (at == FaultAt || Kind == Fault.Unplug && at > FaultAt) && (Kind != Fault.Silent || b[2] == 0xC6))
+        {
+            Faulted = true; if (Kind == Fault.Silent) return;
+            if (Kind == Fault.Late) Deliver(b); else if (Kind == Fault.Half && page) for (int i = 0; i < 23; i++) Load(b[66 + i]);
+            throw new IspException("simulated transfer error");
+        }
+        Deliver(b);
+    }
+    void Deliver(byte[] b)
     {
         if (b[9] == 0x6E) { Ddc(b); return; }
         if (b[1] != 0x40 || b[9] != 0x94 || b[11] != 0x80) throw new Exception("bad report");
@@ -125,6 +146,44 @@ static class FlashTest
         return f(2, 0, 0x0BDA, 0x1100, 0, image);
     }
 
+    // Breaks one transfer, at every step of writing a page and at others spread over the whole job, and expects a correct flash
+    static void Faults(byte[] old, byte[] mod)
+    {
+        Chip ok = New(old); var o = Open(ok); o.Enter(); int enter = ok.Sends; o.Flash(mod, delegate { }, delegate { });
+        int erase = ok.FirstErase, page = ok.PageSends[4 * 2000], end = ok.Sends; var at = new List<int>();
+        for (int i = -3; i < 9; i++) at.Add(page + i);
+        for (int i = 1; i < 12; i++) at.Add(erase + (end - erase) / 12 * i); at.Add(end - 1);
+        var jobs = (from m in new[] { Chip.Buffer.StartResets, Chip.Buffer.KeepsRunning, Chip.Buffer.RefusesWhenFull }
+                    from k in new[] { Chip.Fault.Lost, Chip.Fault.Late, Chip.Fault.Half, Chip.Fault.Silent, Chip.Fault.Unplug } from n in at select new { m, k, n }).ToArray();
+        var fail = new string[jobs.Length]; var limit = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
+        Parallel.For(0, jobs.Length, limit, x =>
+        {
+            var j = jobs[x]; Chip c = New(old); byte[] low = c.Flash.Take(0x200000).ToArray(); c.Mode = j.m; c.Kind = j.k; c.FaultAt = j.n; string r = null;
+            try
+            {
+                var i = Open(c); i.Enter();
+                try { i.Flash(mod, delegate { }, delegate { }); if (j.k == Chip.Fault.Unplug) r = "unplugging went unnoticed"; }
+                catch (IspException) { if (j.k != Chip.Fault.Unplug) throw; c.FaultAt = -1; i = Open(c); i.Enter(); i.Flash(mod, delegate { }, delegate { }); }
+                if (r == null && !(Same(c.Flash, 0x200000, mod) && Same(c.Flash, 0, low) && c.Locked)) r = "wrong flash contents";
+            }
+            catch (Exception e) { r = e.Message; }
+            if (r != null) fail[x] = j.m + ", " + j.k + " at " + (j.n - page) + ": " + r;
+        });
+        bool safe = true; int kept = 0; object one = new object();
+        Parallel.For(erase - 14, erase + 2, limit, n =>
+        {
+            Chip c = New(old); byte[] low = c.Flash.Take(0x200000).ToArray(); c.Kind = Chip.Fault.Silent; c.FaultAt = n; var i = Open(c); i.Enter(); bool began = false, good, stop = false;
+            try { i.Flash(mod, delegate { began = true; }, delegate { }); good = Same(c.Flash, 0x200000, mod); } catch (IspException) { stop = true; good = !began && Same(c.Flash, 0x200000, old); }
+            lock (one) { safe &= good && Same(c.Flash, 0, low); if (stop) kept++; }
+        });
+        Ok(safe && kept < 8, "a write lost around the first erase never erases the start-up firmware");
+        foreach (var g in jobs.Select((j, x) => new { j, f = fail[x] }).GroupBy(z => z.j.m + ", " + z.j.k))
+        {
+            var f = g.Where(z => z.f != null).ToList(); Ok(f.Count == 0, "failed transfer (" + g.Key + "): " + (g.Count() - f.Count) + " of " + g.Count() + " places recovered");
+            foreach (var z in f.Take(3)) Console.WriteLine("       " + z.f);
+        }
+    }
+
     static int Main(string[] a)
     {
         string stockPath = Path.GetFullPath(a[0]); byte[] stock = File.ReadAllBytes(stockPath), mod = (byte[])stock.Clone(); mod[0x12915B] ^= 1; mod[0x12FF00] = 0;
@@ -165,8 +224,6 @@ static class FlashTest
             Chip c = New(old); byte[] bak = (byte[])c.Flash.Clone(); c.FailAfterPages = 2000; var i = Open(c); i.Enter();
             bool t = Throws(delegate { i.Flash(mod, delegate { }, delegate { }); }); c.FailAfterPages = -1; var j = Open(c); 
             j.Enter(); Guard.SameMonitor(j, bak);
-            // a reconnect may leave half a page in the chip's buffer; the simulator clears it
-            typeof(Chip).GetField("buf", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(c, new List<byte>());
             j.Flash(stock, delegate { }, delegate { }); Ok(t && Same(c.Flash, 0x200000, stock), "unplugged midway, then resumed with stock");
             j.Flash(mod, delegate { }, delegate { }); int wrote = c.Erases + c.Pages; Guard.SameMonitor(j, bak);
             Ok(Same(c.Flash, 0x200000, mod) && c.Erases + c.Pages == wrote, "backup still accepted after flashing another image");
@@ -174,6 +231,7 @@ static class FlashTest
             bool serial = true; foreach (int at in new[] { 0x1F0000, 0x1F004D, 0x1F8000, 0x1FFFFF }) { c.Flash[at] ^= 1; serial &= Throws(delegate { Guard.SameMonitor(j, bak); }); c.Flash[at] ^= 1; }
             Guard.SameMonitor(j, bak); Ok(boot && serial, "backup from another monitor refused");
         }
+        Faults(old, mod);
         {
             Chip c = New(old); Ok(Guard.Model(Open(c), false).Contains("is an FO48U") && c.Asked == 1 && !c.Isp && c.Trace.Count == 0, "model read over USB, without entering programming mode");
             c.Checksum = 0x03; Ok(Guard.Model(Open(c), false).Contains("is an FO48U"), "standard checksum tried as well"); c.Checksum = 0;
