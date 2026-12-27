@@ -14,4 +14,5 @@ sleepapcs              12:9148 (file 0x129148)  7002800a7f01122e6c400302934f122b
 sleepapcs              13:98B0 (file 0x1398B0)  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff -> 90d12de030e013120e86bf020d1298d57f887e1312292c122b0c7f03122932e490d35ef0229092c6020cc6
 hdr_brightness_restore 13:81FF (file 0x1381FF)  028de1 -> 029890
 hdr_brightness_restore 13:9890 (file 0x139890)  ffffffffffffffffffffffffffffffffffffff -> 128de112297a500a90d13be0ff7e00022a0422
-sha256 2efd51e70f218a08a711ed54c4deddc36c32640ab5561fcc3ec12f164343d057
+dimming_restore        0D:C3B0 (file 0x0DC3B0)  701d -> 0000
+sha256 9829e14ebd2a8d705aba516d43b083e4f945abba6436e34cadb768feaa4fe165

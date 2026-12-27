@@ -92,10 +92,23 @@ public class Monitor : IDisposable
             + "\r\nAPCS:         " + VendorGet(0x81) + " runs" + (VendorGet(0x80) != 0 ? ", due now" : ", not due")
             + "\r\nAOCS:         " + VendorGet(0x83) + " runs" + (VendorGet(0x82) != 0 ? ", due now" : ", not due");
     }
+    // Two ordinary reads, nothing is set. E0 53 is the monitor's own HDR state.
+    public string DimCheck() { return Text.DimCheck(VendorGet(0x53) != 0, Get(0x10)); }
 }
 
 public static class Text
 {
+    // Meant for stock firmware, where VCP 10h is always the SDR brightness.
+    public static string DimCheck(bool hdr, int sdr)
+    {
+        string s = "HDR on the monitor:  " + (hdr ? "on" : "off") + "\r\nSDR brightness:      " + sdr + " (stock firmware)\r\n\r\nIf the picture is too dark right now:\r\n";
+        if (!hdr) return s + "The monitor sees the signal as SDR, so it uses the SDR brightness, not the HDR one.";
+        if (sdr >= 100) return s + "The HDR brightness fault is not the cause: it would leave the panel at the SDR brightness, which is 100.\r\nStatic-image dimming that did not end is more likely.";
+        return s + "Two causes are possible, and these readings cannot tell them apart:\r\n"
+            + "- the HDR brightness fault, which leaves the panel at the SDR brightness (" + sdr + ")\r\n"
+            + "- static-image dimming that did not end, which leaves it at 70% or 50% of the HDR brightness\r\n"
+            + "To find out, set the SDR brightness to 100. If it still gets stuck after that, the HDR brightness fault is not the cause.";
+    }
     public const string Apcs = "APCS starts immediately. The screen goes blank while it runs.\r\nDo not unplug or switch off the monitor until it has finished.";
     public const string Aocs = "AOCS is the long cycle, meant for every 1500 hours. The firmware says it takes about an hour.\r\nThe screen is unusable until then. Do not unplug or switch off the monitor.\r\nRunning it more often than needed may wear the panel.";
 }

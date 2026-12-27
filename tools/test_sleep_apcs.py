@@ -4,7 +4,7 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from emu51 import Emu
 from patch_f08 import apply
 stock=open(sys.argv[1],'rb').read()
-only=apply(stock,['sleepapcs']); every=apply(stock,['ddcci_brightness','prompt','asc','sleepapcs','hdr_brightness_restore'])
+only=apply(stock,['sleepapcs']); every=apply(stock,['ddcci_brightness','prompt','asc','sleepapcs','hdr_brightness_restore','dimming_restore'])
 assert only[0x1292C6:0x129388]==every[0x1292C6:0x129388]==stock[0x1292C6:0x129388]      # the APCS run itself is untouched
 # D8F9: high nibble = current state (0/1 off, 2 on, 3 sleep), low nibble = requested state
 def run(img,ev,due,cur=2,outcome='done',count=136,hours=5598,nv=0,pending=0,d180=0,nosig=1):

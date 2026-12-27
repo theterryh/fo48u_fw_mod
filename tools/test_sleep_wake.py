@@ -7,7 +7,7 @@ import sys,os,random
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from emu51 import Emu
 from patch_f08 import apply
-ALL=['ddcci_brightness','prompt','asc','sleepapcs','hdr_brightness_restore']
+ALL=['ddcci_brightness','prompt','asc','sleepapcs','hdr_brightness_restore','dimming_restore']
 stock=open(sys.argv[1],'rb').read();only=apply(stock,['sleepapcs']);every=apply(stock,ALL)
 TRAMP={0x0B70+b*0x13:b for b in range(0x14)}
 # functions in other banks that really run; everything else reached through a bank switch is recorded and skipped

@@ -3,7 +3,7 @@
 Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 
 1. **A small Windows utility** that controls the monitor over the video cable. No firmware change needed.
-2. **Experimental patches for firmware F08** that fix HDR brightness resets and HDR getting stuck at the SDR brightness, soften the static-image dimming, correct a panel-protection prompt, and run APCS when the monitor goes to sleep.
+2. **Experimental patches for firmware F08** that fix HDR brightness resets and two ways the picture gets stuck too dark, soften the static-image dimming, correct a panel-protection prompt, and run APCS when the monitor goes to sleep.
 3. **An experimental flasher** that backs up and writes the monitor's firmware over USB.
 
 > [!WARNING]
@@ -14,12 +14,15 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 | Part | Tested on a real FO48U | Tested in the emulator |
 |---|---|---|
 | Utility: reading status, brightness, contrast, volume | Yes, on one monitor with an AMD card. Not on NVIDIA | Status replies |
+| Utility: `dimcheck` | No | Yes: both reads return the right values on stock F08 and change nothing |
 | Utility: changing brightness, contrast, volume | No | Only the packet bytes were checked |
 | Utility: starting APCS / AOCS | No | Yes: the stock firmware accepts the command and queues the cycle |
 | Firmware patches | **No** | Yes |
 | Flasher: identifying the monitor, checksums, restart | Yes, on one monitor (flash chip C8-40-16, GigaDevice 4 MB) | On a simulated flash chip, not the 8051 emulator |
 | Flasher: backup | Yes, on that monitor. Its firmware area is byte-identical to stock F08 | On a simulated flash chip |
-| Flasher: writing | **No** | On a simulated flash chip |
+| Flasher: erasing, writing and reading back an unused bank (`writetest`) | Yes, on that monitor | On a simulated flash chip |
+| Flasher: recovering from a broken USB transfer | Yes, on that monitor, in the unused bank, with transfers broken off on purpose (`writetest`, 27 December 2026) | On a simulated flash chip |
+| Flasher: writing firmware | **No** | On a simulated flash chip |
 
 ## Terms
 
@@ -44,6 +47,7 @@ fo48uctl status                 panel hours, APCS/AOCS run counts and due flags,
 fo48uctl brightness [0-100]     show or set; also contrast, volume
 fo48uctl get HH                 read a standard DDC/CI code (hex)
 fo48uctl vget HH                read a vendor E0 subcommand (hex)
+fo48uctl dimcheck               when HDR looks too dark: show the readings that narrow down the cause
 fo48uctl apcs | aocs            start a cycle (asks first)
 fo48uctl packet ...             print the bytes of a command without sending it
 ```
@@ -61,10 +65,26 @@ On stock firmware, brightness set over DDC/CI while in HDR is lost when the menu
 | `asc` | After 5 / 10 minutes, dims to 50% / 30% of your setting in SDR, or 70% / 50% in HDR. Screensaver at 15 minutes | Steps at 10 / 20 minutes, screensaver at 30. SDR uses the milder 70% / 50%. Never dims below 30, or below your own setting if that is lower |
 | `sleepapcs` | A due APCS runs only when you press the power button. On signal loss the monitor sleeps and leaves it pending | On signal loss, a due APCS runs first, then the monitor sleeps |
 | `hdr_brightness_restore` | If the picture drops from HDR to SDR and back without a full signal restart, the panel stays at the SDR brightness until the menu opens | The HDR brightness is set again when HDR returns |
+| `dimming_restore` | If a message is on screen when a dimmed still picture starts to move, the picture stays dimmed until the menu opens | The brightness is restored as soon as the picture moves |
 
 The `prompt` patch fixes one confirmed fault in the code. Whether it is the cause of the prompt some owners see straight after APCS has not been confirmed.
 
-Without the `hdr_brightness_restore` patch, a workaround is to set the SDR brightness to the same value as the HDR one. The fault is confirmed in the emulator, but not yet that it is what owners see as "HDR stuck at a lower brightness"; the static-image dimming can look similar. After `hdr_brightness_restore`, a return to HDR also cancels any static-image dimming in progress, as a return to SDR does on stock firmware.
+Without the `hdr_brightness_restore` patch, a workaround is to set the SDR brightness to the same value as the HDR one. The fault is confirmed in the emulator, but not yet that it is what owners see as "HDR stuck at a lower brightness". See [HDR stuck too dark](#hdr-stuck-too-dark) for a second possible cause. After `hdr_brightness_restore`, a return to HDR also cancels any static-image dimming in progress, as a return to SDR does on stock firmware.
+
+### HDR stuck too dark
+
+Stock F08 has two faults that leave the picture too dark until the menu opens. Both are confirmed in the emulator, neither on a monitor:
+
+| Fault | Panel stays at | Fixed by |
+|---|---|---|
+| HDR drops to SDR and back without a full signal restart | the SDR brightness | `hdr_brightness_restore` |
+| Static-image dimming does not end. If a menu page or message is on screen when a still picture starts to move, the firmware restarts its timer but does not restore the brightness | 70% or 50% of the HDR brightness (stock) | `dimming_restore` |
+
+Opening the menu restores the brightness first, so it does not cause the second fault. The 36-hour "turn off the power" message, the power-off message and the signal banner can. How often either fault happens in normal use is not known.
+
+`dimming_restore` changes two bytes: they skipped the restore while anything was on screen. Dimming itself is unchanged. The dimming check runs only from the main loop, which waits while APCS or AOCS runs, so the patch cannot send a brightness to the panel during a cycle.
+
+`fo48uctl dimcheck` reads whether the monitor is in HDR, and the SDR brightness. It changes nothing. To tell the two apart, set the SDR brightness to 100: the first fault can then no longer darken the picture, so if it still gets stuck, that fault is not the cause.
 
 ### Effects of `sleepapcs`
 
@@ -89,12 +109,12 @@ With that file saved as `F08.bin`:
 python tools/patch_f08.py F08.bin patched.bin
 ```
 
-This applies all five patches. `--only`, with names separated by commas, applies just some of them. The dimming is adjustable with `--asc-minutes 10,20,30` and `--asc-floor 30`. The tool checks the original bytes before changing them, prints every change, and will not overwrite an existing file.
+This applies all six patches. `--only`, with names separated by commas, applies just some of them. The dimming is adjustable with `--asc-minutes 10,20,30` and `--asc-floor 30`. The tool checks the original bytes before changing them, prints every change, and will not overwrite an existing file.
 
-With all patches and the default dimming settings, 186 bytes change and the SHA-256 of the result is:
+With all patches and the default dimming settings, 188 bytes change and the SHA-256 of the result is:
 
 ```
-2efd51e70f218a08a711ed54c4deddc36c32640ab5561fcc3ec12f164343d057
+9829e14ebd2a8d705aba516d43b083e4f945abba6436e34cadb768feaa4fe165
 ```
 
 **Do not flash an earlier build** (SHA-256 starting `b12f2de5`). It had patch code at addresses FF00-FFFF, a range that no code bank of F05, F06 or F08 uses. If the processor cannot run code there, the monitor would crash when switching to HDR or going to sleep. The patcher and the emulator now reject code in that range, and `fo48uflash` refuses that build.
@@ -103,7 +123,7 @@ The byte-level changes are listed in [`patched/`](patched/).
 
 ### Unknown before flashing
 
-- Whether the main firmware checks itself anywhere. No such check was found in the code, and the start-up code that chooses it checks only two bytes, which the patches do not change.
+- Whether the main firmware checks itself anywhere. No such check was found in the code, and the start-up code that chooses it checks only two bytes, which the patches do not change. Modified firmware does start on a real Gigabyte M28U, a related monitor, without any checksum being corrected ([m28u-smartod](https://github.com/77x7/m28u-smartod)).
 - Whether the fallback firmware works in practice after a failed flash.
 - Whether the real panel wakes correctly after APCS followed by sleep. In the emulator, the power and panel sequence ends in the same state as on stock firmware, whether the signal returns at once or later.
 - Whether a PC that wakes during APCS is noticed right after it. By the code, the sleeping monitor keeps checking its inputs. If it stays dark, press the power button.
@@ -112,16 +132,23 @@ The byte-level changes are listed in [`patched/`](patched/).
 
 `fo48uflash.exe` needs the monitor's USB upstream port connected to the PC. It works with any graphics card. On the one monitor tested, the picture stayed usable during `check` and `backup`. Avoid the monitor's buttons and anything that changes the signal (HDR, resolution, sleep) while they run. For `flash`, use a second screen, because the picture may be lost.
 
+Before each command except `usb`, make sure the monitor is awake and stays awake: turn off the screen saver and the PC's screen and sleep timers, and close programs that control the monitor. On the M28U, reading flash in standby returns only zeros. `fo48uflash` stops if it sees that. The monitor restarts at the end. If the PC has turned the screen off by then, the monitor may stay dark until you press its power button.
+
 ```
 fo48uflash usb                                   ask the monitor on USB for its model
 fo48uflash check  F08.bin                        compare the monitor's firmware with a file
 fo48uflash backup my-monitor.bin                 save the whole 4 MB flash (about 35 minutes)
+fo48uflash writetest my-monitor.bin              try out writing on one unused bank (about 5 minutes)
 fo48uflash flash  NEW.bin --backup my-monitor.bin
 ```
 
-`usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, then `backup`. Do not share the backup file: it contains your monitor's serial number and possibly other data unique to it. Test flashing with stock F08 before trying a patched image.
+`usb` is an ordinary DDC/CI read that does not disturb the monitor. The other commands ask the same question first, and stop if the answer is not `FO48U`. `check` and `backup` change no flash contents, but they do stop the monitor's processor and restart it afterwards. Start with `usb`, then `check`, `backup` and `writetest`. Do not share the backup file: it contains your monitor's serial number and possibly other data unique to it.
 
-`flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the first 2 MB of the backup matches the connected monitor. Flashing never changes that part, so one backup keeps working whatever firmware is installed. The backup is there for safety: `fo48uflash` cannot write it back, and to return to stock you flash the stock F08 file. Each bank is checked after writing and tried up to three times. A USB transfer that fails partway through a page can leave data in the chip's page buffer and shift everything written after it, so before each retry `fo48uflash` writes test pages, reads them back and brings the buffer back into step. How the real chip behaves here is not known, so this has only been tested against three simulated behaviours. Before each erase, the address is read back from the chip, so that a lost transfer does not make it erase the start-up firmware. At the end everything is read back and compared byte by byte, because the chip's 8-bit checksum misses about 1 in 256 errors. Expect roughly 40 minutes in total; this is an estimate, as no real flash has been done yet. Close other programs that control the monitor, such as OSD Sidekick, or the USB device will not open. If it fails, **leave the monitor powered** and run the same command with `--resume`.
+`writetest` is a real write, but to a part of the flash that nothing uses: bank 37 (370000h-37FFFFh), which is blank in F06, F08 and the patched image, as are the banks on both sides. It releases the write protection, then erases the bank, fills it with a test pattern and reads it back. Then it breaks off pages on purpose, in five different ways, to see whether the flasher can recover from a broken USB transfer on the real chip. After that it breaks off one more and writes the whole bank again, with the same retry that `flash` uses. What the chip did meanwhile is written to the log file. Then it erases the bank again and turns the write protection back on. The rest of the flash is compared with the backup by checksum before and after, so the backup must hold the firmware the monitor has now. If the test fails but the rest is unchanged, the monitor restarts as usual. If it cannot confirm that, it does not restart the monitor and says what to do. Run it before the first `flash`: it shows whether writing works on your monitor while its firmware stays in place. If it was interrupted, run it again with `--resume`. It does not test the fallback firmware or a patched image.
+
+`flash` only starts if the image is stock F06, stock F08 or the fully patched image above (`--sha256` allows another one by its full hash), and the first 2 MB of the backup matches the connected monitor. Flashing never changes that part, so one backup keeps working whatever firmware is installed. The backup is there for safety: `fo48uflash` cannot write it back, and to return to stock you flash the stock F08 file. Only the banks whose checksums differ from the image are written, plus the first bank, which holds the mark that makes the monitor start the main firmware. Going from stock F08 to the patched image means writing 4 of 31 banks. Writing one took about 25 seconds in the write test, so the monitor should have no complete main firmware for about 2 minutes, instead of 12 with all banks. `--all` writes every bank. Each bank is checked after writing and tried up to three times. A USB transfer that fails partway through a page leaves data in the chip's page buffer, which spoils the pages written after it. So before each retry, `fo48uflash` brings the buffer back into step and checks that with test pages. How the chip handles a half-filled buffer is not documented, but the write test showed it: the buffer is a ring of 512 bytes, each page write takes the next 256 whether or not they have arrived, and it never reports that it is full. So `fo48uflash` measures with test pages how far the buffer is out of step and adds exactly the missing bytes. The simulated chip behaves the same way: it returns the same test pages as the real one did. The first two versions of this recovery guessed at the behaviour and failed on the real chip; this one passed. Do not flash unless `writetest` says that the recovery works. Before each erase, the address is read back from the chip, so that a lost transfer does not make it erase the start-up firmware. At the end all 31 banks are read back and compared byte by byte, including those that were not written, because the chip's 8-bit checksum misses about 1 in 256 errors. Then the write protection is turned back on, and the chip is asked whether it is. Expect roughly 20 minutes for the patched image and 30 with `--all`. These are estimates based on the write test, as no real flash has been done yet. Close other programs that control the monitor, such as OSD Sidekick, or the USB device will not open. If it fails, **leave the monitor powered** and run the same command with `--resume`.
+
+The M28U has a related scaler (RTD2718QD) and the same flash chip, with the same ID and protection status. Its owner's [notes](https://github.com/77x7/m28u-smartod/blob/HEAD/notes/FINDINGS.md) report five successful flashes with the same chip commands, over the video cable instead of USB. A first attempt was refused because the chip's write-protect pin was still active; setting bit 2 of register E3 released it. `fo48uflash` does the same, as `RFlash.dll` does, and F08 raises that pin around its own flash commands (`11:9FF8`). The write test has since shown that erasing and writing work on the FO48U too.
 
 What is known about the update process, from `RFlash.dll` in OSD Sidekick (22.06.07). Gigabyte's standalone FO48U updater, `FWUPD`, has a separate build of that library; reading its code shows the same sequence and the same mode (type 2):
 
@@ -140,6 +167,7 @@ python tools/test_sleep_wake.py F08.bin                          # sleepapcs, th
 python tools/test_hdr_brightness_restore.py F08.bin              # hdr_brightness_restore
 python tools/test_image.py F08.bin patched.bin                   # static checks of a patched image
 python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
+python tools/test_dimming_restore.py F08.bin                     # dimming_restore
 pwsh tools/test_flash.ps1 -Firmware F08.bin                      # flasher, on a simulated chip
 python tools/test_model.py F08.bin F06.bin                       # the flasher's model check (F06 optional)
 pwsh tools/test_nvidia.ps1                                       # NVIDIA code, with a simulated driver
@@ -166,6 +194,7 @@ Realtek scaler with banked 8051 code: 31 banks of 64 KiB, where file offset = ba
 | `D12E-D12F` | panel hour of the last run |
 | `D130-D131` / `D132-D133` | APCS / AOCS run counts |
 | `D13D-D13E` | panel hours |
+| `D35C-D35D` | menu page or message on screen, 0 for none |
 | `D8F9` | power state: high half current, low half requested (1 off, 2 on, 3 sleep) |
 | `12:7BEF` / `12:8566` | standard DDC/CI set / get |
 | `0C:539D` | vendor E0 commands |
@@ -190,6 +219,7 @@ The checksum is the XOR of 6E and all preceding bytes. The reply is 11 bytes, an
 
 | Sub | Value |
 |---|---|
+| `53` | 1 while the monitor is in HDR |
 | `7F` | panel hours |
 | `80` / `81` | APCS due / run count |
 | `82` / `83` | AOCS due / run count |
@@ -200,6 +230,10 @@ Writes. **These start a cycle immediately, with no confirmation:**
 51 85 03 E0 80 00 02 DB     start APCS
 51 85 03 E0 82 00 02 D9     start AOCS
 ```
+
+### Built-in debugger
+
+F08 also contains a Realtek debugger that can read any memory address, reached over I2C at address 6A after a switch-on command. The utility does not use it. From the code, it listens only on HDMI 2, normal DDC/CI stops while it is on, and it can write memory as well as read it.
 
 ## Repository contents
 

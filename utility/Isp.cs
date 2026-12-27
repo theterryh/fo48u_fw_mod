@@ -99,11 +99,13 @@ public class Isp
 {
     public const int Bank = 0x10000, FlashBanks = 64, UserBase = 0x20, UserBanks = 31;
     const byte Slave = 0x94;
-    const int DataOffset = 0x40 + 1, Page = 256, Chunk = 64, Sub = 0x1000;
+    const int DataOffset = 0x40 + 1, Page = 256, Ring = 512, Chunk = 64, Sub = 0x1000;
     readonly IReports usb;
     public int PollDelay = 2, ReplyDelay = 150;
     public bool ExtraVerify = true;     // tests turn this off to compare with the vendor's exact traffic
     public byte[] Id;
+    public Action<string> Detail = delegate { };     // what the chip did while recovering, for the log file
+    public bool Protected;              // after Flash or WriteTest: the chip confirmed that its write protection is back on
 
     public Isp(IReports r)
     {
@@ -191,6 +193,9 @@ public class Isp
         }
         return o;
     }
+    // Reads return zeros while the monitor is in standby (reported for the M28U, which has a related scaler and the same
+    // flash chip). The start-up firmware begins with a jump, so 64 zeros there are never real.
+    public bool Asleep() { return Array.TrueForAll(Id, x => x == 0) || Array.TrueForAll(ReadRange(0, Chunk), x => x == 0); }
     byte Signature()
     {
         Write(0x60, 0x5A); Write(0x61, 0xAB); Write(0x64, 0); Write(0x65, 0); Write(0x66, 0); Write(0x60, 0x5B);
@@ -212,12 +217,23 @@ public class Isp
         Address(0x64, start); Address(0x72, start + length - 1);
         Write(0x6F, (byte)(Read(0x6F, 10)[0] | 4)); Need(Wait(0x6F, 4, 0, 600), "the chip's checksum"); return Read(0x75);
     }
-    public static byte Crc8(byte[] d, int at, int n)
+    // True if the chip's checksum of this part is the expected one. Asked up to three times, as a lost transfer gives a wrong answer.
+    public bool Check(int start, int length, byte want)
     {
-        int c = 0;
-        for (int i = at; i < at + n; i++) { c ^= d[i]; for (int k = 0; k < 8; k++) c = (c & 0x80) != 0 ? (c << 1 ^ 7) & 0xFF : c << 1; }
-        return (byte)c;
+        for (int t = 0; ; t++)
+        {
+            try { if (Crc(start, length) == want) return true; if (t == 2) return false; }
+            catch (IspException) { if (t == 2) throw; Thread.Sleep(50); }
+        }
     }
+    static readonly byte[] CrcTable = MakeTable();
+    static byte[] MakeTable()
+    {
+        var t = new byte[256];
+        for (int i = 0; i < 256; i++) { int c = i; for (int k = 0; k < 8; k++) c = (c & 0x80) != 0 ? (c << 1 ^ 7) & 0xFF : c << 1; t[i] = (byte)c; }
+        return t;
+    }
+    public static byte Crc8(byte[] d, int at, int n) { byte c = 0; for (int i = at; i < at + n; i++) c = CrcTable[c ^ d[i]]; return c; }
     // The vendor's updater never reads flash, so this path is checked against the chip's own checksums by ReadBank.
     // Measured on an FO48U: after a read command the data port (70) returns a stale byte in place of the first one, then
     // correct data. The result registers (67-69) hold the right first bytes when the address is sent with the command (5E).
@@ -249,6 +265,29 @@ public class Isp
         Write(0xF4, 0x0A); Write(0xF5, v); Write(0xE3, (byte)(Read(0xE3) | 4));
         WriteStatus(true);
     }
+    // Allows writing, and checks everything that has to work before the first erase
+    void Unlock()
+    {
+        if (!ExtraVerify) { EnableWrites(); return; }
+        try
+        {
+            EnableWrites();
+            if ((Status()[0] & 0x7C) != 0) throw new IspException("The flash chip stayed write-protected.");
+            Address(0x64, UserBase * Bank);
+            if (Read(0x64) != UserBase) throw new IspException("The erase address could not be read back from the chip, so erasing is not safe.");
+        }
+        catch (IspException) { Lock(); throw; }
+    }
+    // Bits 2-4 of the status are set on every supported chip while it is protected
+    bool Guarded() { return (Status()[0] & 0x1C) == 0x1C; }
+    // Switches write protection back on and asks the chip whether it is.
+    // The pin released above is pulled low again by the firmware's own start-up code (F08 00:E073).
+    bool Lock()
+    {
+        if (!ExtraVerify) { WriteStatus(false); return true; }
+        for (int t = 0; t < 3; t++) try { WriteStatus(false); if (Guarded()) return true; } catch (IspException) { Thread.Sleep(50); }
+        return false;
+    }
     void Erase(int bank)
     {
         if (bank < UserBase || bank >= UserBase + UserBanks) throw new InvalidOperationException("bank outside the firmware area");
@@ -261,71 +300,106 @@ public class Isp
     }
     void Program(int bank, byte[] img, int at)
     {
-        Write(0x6D, 2); Write(0x71, 0xFF); Write(0x64, (byte)bank); Write(0x66, 0);
+        PageSetup(bank);
         for (int p = 0; p < Bank; p += Page)
         {
             Need(Wait(0x6F, 0x10, 0x10, 100), "the program buffer"); Write(0x65, (byte)(p >> 8));
             bool blank = true; for (int i = 0; i < Page && blank; i++) blank = img[at + p + i] == 0xFF;
             if (blank) continue;
             for (int c = 0; c < Page; c += Chunk) { var b = new byte[Chunk + 1]; b[0] = 0x70; Array.Copy(img, at + p + c, b, 1, Chunk); Write(b); }
-            Write(0x6F, 0xA0); Need(Wait(0x6F, 0x20, 0, 600), "programming bank " + bank.ToString("X2"));
+            Start("programming bank " + bank.ToString("X2"));
         }
     }
-    void FlashBank(int n, byte[] img)
+    void FlashBank(int n, byte[] img, int at)
     {
         int bank = UserBase + n;
-        Erase(bank); Program(bank, img, n * Bank);
-        bool ok = Crc(bank * Bank, Bank) == Crc8(img, n * Bank, Bank);
-        for (int s = 0; ExtraVerify && ok && s < Bank; s += Sub) ok = Crc(bank * Bank + s, Sub) == Crc8(img, n * Bank + s, Sub);
+        Erase(bank); Program(bank, img, at);
+        bool ok = Crc(bank * Bank, Bank) == Crc8(img, at, Bank);
+        for (int s = 0; ExtraVerify && ok && s < Bank; s += Sub) ok = Crc(bank * Bank + s, Sub) == Crc8(img, at + s, Sub);
         if (!ok) throw new IspException("Bank " + bank.ToString("X2") + " failed its checksum after writing.");
     }
     // Retries start here, so a normal flash sends exactly what the vendor's does.
-    void WriteBank(int n, byte[] img)
+    void WriteBank(int n, byte[] img, int at)
     {
-        bool again = false; Retry(delegate { if (again) AlignBuffer(UserBase + n); again = true; FlashBank(n, img); });
+        bool again = false; Retry(delegate { if (again) AlignBuffer(UserBase + n); again = true; FlashBank(n, img, at); });
     }
-    // A transfer that fails partway through a page can leave data in the chip's page buffer, which would shift every page
-    // written after it. How this chip empties the buffer is not known, so the result is measured: test pages are written to
-    // the bank, which has to be rewritten anyway, and read back.
-    void AlignBuffer(int bank)
+    // A transfer that fails partway through a page leaves the chip's page buffer out of step, which spoils every page after
+    // it. Measured on an FO48U (27 December 2026): the buffer is a ring of 512 bytes. Each page write takes the next 256
+    // bytes out of it, whether or not they have arrived, nothing empties it, and it never reports that it is full. So the
+    // distance between what was loaded and what was written stays wrong until it is corrected. It is measured with test pages
+    // in the bank, which has to be rewritten anyway, and then made up with exactly the missing bytes. Returns true if that
+    // worked. mayReset is only for the write test: if nothing else works, it resets the flash controller and returns false.
+    // That may let the monitor's processor run for a moment, which must not happen while its firmware is erased.
+    bool AlignBuffer(int bank, bool mayReset = false)
     {
-        Erase(bank); Write(0x6D, 2); Write(0x71, 0xFF); Write(0x64, (byte)bank); Write(0x66, 0);
-        var test = new byte[Page]; for (int i = 0; i < Page; i++) test[i] = (byte)i;
-        for (int p = 0; p < 4; p++)
+        const int tries = 5; int off = 0;
+        for (int t = 0; t < tries + (mayReset ? 1 : 0); t++)
         {
-            // The first page fills up and writes out whatever is left over. A full buffer accepts nothing until it is written.
-            Write(0x65, (byte)p);
-            if ((Read(0x6F) & 0x10) != 0) try { Load(test, Page); } catch (IspException) { if (p > 0) throw; }
-            else if (p > 0) throw new IspException("The chip's page buffer stays full.");
-            Write(0x6F, 0xA0); Need(Wait(0x6F, 0x20, 0, 600), "emptying the page buffer"); if (p == 0) continue;
-            byte[] b = ReadChecked(bank * Bank + (p << 8), Page); int shift = b[0];
-            for (int i = 0; i < Page; i++) if (b[i] != (byte)(shift + i)) throw new IspException("The chip's page buffer returns wrong data.");
-            if (shift == 0) return;
-            Load(test, shift);      // the buffer wraps around, so this many more bytes bring it back to its start
-            Write(0x64, (byte)bank); Write(0x66, 0);
+            try
+            {
+                if (t == tries) { Write(0x6F, 0x81); Detail("flash controller reset, control register " + Read(0x6F).ToString("X2")); off = 0; Enter(); EnableWrites(); }
+                Erase(bank); PageSetup(bank);
+                if (off > 0)
+                {
+                    int more = (Ring - off) % Page; bool page = (off + more) % Ring != 0; Load(TestPage(0), more);
+                    if (page) { Write(0x65, 0); Start("emptying the page buffer"); }
+                    Detail("added " + more + " bytes" + (page ? " and wrote a page" : ""));
+                }
+                off = Offset(bank); if (off == 0) return t < tries;
+            }
+            catch (IspException e) { Detail("failed: " + e.Message); off = 0; }
         }
         throw new IspException("The chip's page buffer stays out of step.");
     }
+    static byte[] TestPage(int p) { var o = new byte[Page]; for (int i = 0; i < Page; i++) o[i] = (byte)((2 * p + 1) * i + 29 * p); return o; }
+    // What test page p looks like if "off" more bytes were loaded than written: part of it is from the page before
+    static byte[] Shifted(int p, int off)
+    {
+        byte[] was = TestPage(p - 1), now = TestPage(p), o = new byte[Page];
+        for (int i = 0; i < Page; i++) { int k = (Page + i - off + Ring) % Ring; o[i] = k < Page ? was[k] : now[k - Page]; }
+        return o;
+    }
+    // Writes three test pages, reads them back, and returns how many bytes more were loaded than written (0 to 511),
+    // or -1 if the pages do not fit any number. The first page may hold older data, so only the other two are compared.
+    int Offset(int bank)
+    {
+        for (int p = 1; p < 4; p++) { Need(Wait(0x6F, 0x10, 0x10, 100), "the program buffer"); Write(0x65, (byte)p); Load(TestPage(p), Page); Start("writing a test page"); }
+        var b = new byte[4][]; for (int p = 1; p < 4; p++) b[p] = ReadChecked(bank * Bank + (p << 8), Page);
+        int off = 0; while (off < Ring && !(Equal(b[2], Shifted(2, off)) && Equal(b[3], Shifted(3, off)))) off++;
+        if (off == Ring || off == 0 && !Equal(b[1], TestPage(1))) off = -1;
+        Detail(off == 0 ? "page buffer in step" : off > 0 ? "page buffer out of step by " + off + " bytes" : "page buffer out of step, test pages not recognised");
+        for (int p = 1; p < 4 && off != 0; p++) Detail("test page " + p + ": " + BitConverter.ToString(b[p]).Replace("-", ""));
+        return off;
+    }
+    static bool Equal(byte[] a, byte[] b) { for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
+    void PageSetup(int bank) { Write(0x6D, 2); Write(0x71, 0xFF); Write(0x64, (byte)bank); Write(0x66, 0); }
+    void Start(string what) { Write(0x6F, 0xA0); Need(Wait(0x6F, 0x20, 0, 600), what); }
     void Load(byte[] d, int n)
     {
         for (int c = 0; c < n; c += Chunk) { var b = new byte[Math.Min(Chunk, n - c) + 1]; b[0] = 0x70; Array.Copy(d, c, b, 1, b.Length - 1); Write(b); }
     }
-    // First bank erased first and written last, as the vendor does. On an exception the monitor is left in programming mode.
-    // written(0) is called just before the first erase: until then nothing has changed.
-    public void Flash(byte[] img, Action<int> written, Action<int> compared)
+    // Writes the image, or with changedOnly just the banks whose checksums differ from it. Returns false if there was
+    // nothing to do. The first bank is always rewritten: it is erased first and written last, as the vendor does, so
+    // the monitor never starts a half-written image. Every bank is read back at the end, including those left alone,
+    // because a checksum misses 1 difference in 256. On an exception the monitor is left in programming mode.
+    // written(0, total) is called just before the first erase: until then nothing has changed.
+    public bool Flash(byte[] img, Action<int, int> written, Action<int, int> compared, bool changedOnly = false)
     {
         if (img.Length != UserBanks * Bank) throw new ArgumentException("image size");
-        EnableWrites();
-        if (ExtraVerify && (Status()[0] & 0x7C) != 0) throw new IspException("The flash chip stayed write-protected.");
-        if (ExtraVerify)
-        {
-            Address(0x64, UserBase * Bank);
-            if (Read(0x64) != UserBase) throw new IspException("The erase address could not be read back from the chip, so erasing is not safe.");
-        }
-        written(0); Retry(delegate { Erase(UserBase); });
-        for (int n = UserBanks - 1; n >= 0; n--) { WriteBank(n, img); written(UserBanks - n); }
-        if (ExtraVerify) for (int n = UserBanks - 1; n >= 0; n--) { Compare(n, img); compared(UserBanks - n); }
-        Retry(delegate { WriteStatus(false); });
+        var todo = new List<int>(); for (int n = 0; n < UserBanks; n++) if (!changedOnly || Differs(n, img)) todo.Add(n);
+        // Nothing to write, but unprotected: an earlier flash was cut off while reading back. Finish that and protect the chip.
+        if (todo.Count == 0 && Guarded()) { Protected = true; return false; }
+        if (todo.Count > 0 && todo[0] != 0) todo.Insert(0, 0);
+        Protected = false; Unlock();
+        written(0, todo.Count); if (todo.Count > 0) Retry(delegate { Erase(UserBase); });
+        for (int i = todo.Count - 1; i >= 0; i--) { WriteBank(todo[i], img, todo[i] * Bank); written(todo.Count - i, todo.Count); }
+        if (ExtraVerify) for (int n = UserBanks - 1; n >= 0; n--) { Compare(n, img); compared(UserBanks - n, UserBanks); }
+        Protected = Lock(); return true;
+    }
+    bool Differs(int n, byte[] img)
+    {
+        for (int s = n * Bank; s < (n + 1) * Bank; s += Sub) if (!Check(UserBase * Bank + s, Sub, Crc8(img, s, Sub))) return true;
+        return false;
     }
     // Reads a bank back and compares every byte. The chip's CRC-8 alone misses 1 in 256 damaged places, however small
     // the pieces it is taken over. A bad bank is written again, with the first bank erased meanwhile.
@@ -336,9 +410,56 @@ public class Isp
             byte[] b = null; Retry(delegate { b = ReadBank(UserBase + n); }); int i = 0; while (i < Bank && b[i] == img[n * Bank + i]) i++;
             if (i == Bank) return;
             if (t == 2) throw new IspException("Bank " + (UserBase + n).ToString("X2") + " reads back differently from the file.");
-            if (n != 0) { Retry(delegate { Erase(UserBase); }); WriteBank(n, img); }
-            WriteBank(0, img);
+            if (n != 0) { Retry(delegate { Erase(UserBase); }); WriteBank(n, img, n * Bank); }
+            WriteBank(0, img, 0);
         }
     }
-    static void Retry(Action a) { for (int t = 0; ; t++) try { a(); return; } catch (IspException) { if (t == 2) throw; Thread.Sleep(50); } }
+
+    // ---- write test ----
+    // Does everything Flash does, on one bank that F06 and F08 leave blank and whose neighbours are blank too.
+    public const int TestBank = 0x17;
+    // Every page is different, and all bits are written both ways. One page in 16 is left out, as blank pages are in a flash.
+    static byte[] Pattern(bool second)
+    {
+        var o = new byte[Bank];
+        for (int i = 0; i < Bank; i++) { int p = i >> 8; o[i] = p % 16 == 15 ? (byte)0xFF : (byte)(second ? ~(i + p) : i + p); }
+        return o;
+    }
+    // Returns false if only the last part, recovering from a broken transfer, did not work. Nothing is retried, so that a
+    // problem shows. The bank is blank again afterwards. begin() is called just before the first erase.
+    // resume: an earlier test was cut off, so the bank may hold its leftovers and the page buffer may be out of step.
+    public bool WriteTest(Action<string> say, Action begin, bool resume = false)
+    {
+        int bank = UserBase + TestBank; var blank = new byte[Bank]; for (int i = 0; i < Bank; i++) blank[i] = 0xFF;
+        if (!resume && !Array.TrueForAll(ReadBank(bank), x => x == 0xFF)) throw new IspException("Bank " + bank.ToString("X2") + " is not blank on this monitor. If an earlier write test was interrupted, run it again with --resume.");
+        Protected = false; Unlock(); begin(); bool recovers = true; IspException failed = null;
+        try
+        {
+            if (resume) AlignBuffer(bank);
+            say("Erasing, writing and reading back bank " + bank.ToString("X2") + ", which the firmware does not use..."); byte[] first = Pattern(false); FlashBank(TestBank, first, 0); Same(ReadBank(bank), first, "reads back differently from what was written.");
+            say("Worked. Now recovering from broken transfers: pages that are deliberately left unfinished...");
+            // A negative number: the page is written although only so many bytes arrived, as if one transfer was lost unnoticed
+            foreach (int n in new[] { 64, 192, 256, 100, -192 })
+            {
+                Load(Pattern(true), Math.Abs(n)); if (n < 0) { PageSetup(bank); Write(0x65, 0); Start("writing an unfinished page"); }
+                string s = "page " + (n < 0 ? "written" : "left") + " after " + Math.Abs(n) + " bytes"; Detail(s);
+                try { if (AlignBuffer(bank, true)) continue; s += ": only a reset of the flash controller helped, which flash does not do."; } catch (IspException e) { s += ": " + e.Message; }
+                recovers = false; say("Recovery did not work, " + s); break;
+            }
+            if (recovers)
+            {
+                say("Worked. Now writing the bank after a broken transfer in the way flash does it..."); byte[] d = Pattern(true); Load(d, Chunk);
+                try { WriteBank(TestBank, d, 0); } catch (IspException e) { recovers = false; say("Recovery did not work: " + e.Message); }
+                if (recovers) Same(ReadBank(bank), d, "reads back differently from what was written.");
+            }
+        }
+        catch (IspException e) { failed = e; try { AlignBuffer(bank); } catch (IspException) { } }
+        try { Retry(delegate { Erase(bank); }); if (failed == null) Same(ReadBank(bank), blank, "is not blank after the last erase."); }
+        catch (IspException e) { if (failed == null) failed = e; }
+        Protected = Lock(); if (failed != null) throw failed;
+        return recovers;
+    }
+    static void Same(byte[] a, byte[] b, string what) { if (!Equal(a, b)) throw new IspException("The test bank " + what); }
+
+    void Retry(Action a) { for (int t = 0; ; t++) try { a(); return; } catch (IspException e) { Detail("failed: " + e.Message); if (t == 2) throw; Thread.Sleep(50); } }
 }

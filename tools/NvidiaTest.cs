@@ -19,7 +19,7 @@ static class NvidiaTest
     }
 
     static readonly List<string> wire = new List<string>(); static byte[] reply; static int failReads = 0, writes = 0, writeError = 0, unloads = 0, fo48u = 1;
-    static ushort brightness = 50; static bool initFails = false;
+    static ushort brightness = 50; static bool initFails = false, hdr = false;
 
     // The I2C fields are read at the offsets of the C structure, not through the utility's own type
     static byte[] Check(IntPtr gpu, IntPtr p, bool read)
@@ -41,7 +41,7 @@ static class NvidiaTest
         if (m[3] == 3 && m[4] == 0x10) brightness = (ushort)(m[5] << 8 | m[6]);
         if (m[3] == 1)
         {
-            byte sub = m[4] == 0xE0 ? m[5] : (byte)0; ushort v = m[4] == 0x10 ? brightness : (ushort)5599;
+            byte sub = m[4] == 0xE0 ? m[5] : (byte)0; ushort v = m[4] == 0x10 ? brightness : sub == 0x53 ? (ushort)(hdr ? 1 : 0) : (ushort)5599;
             reply = new byte[] { 0x6E, 0x88, 2, 0, m[4], sub, 0, 100, (byte)(v >> 8), (byte)v, 0x50 }; for (int i = 0; i < 10; i++) reply[10] ^= reply[i];
         }
         return 0;
@@ -79,6 +79,12 @@ static class NvidiaTest
             Ok(m.Driver == "NVIDIA", "finds the FO48U on the second card and ignores other displays");
             Ok(m.VendorGet(0x7F) == 5599 && wire.Last() == BitConverter.ToString(Packets.VendorGet(0x7F)), "vendor read, same bytes on the wire as on AMD");
             m.Set(0x10, 42); Ok(wire.Last() == BitConverter.ToString(Packets.Set(0x10, 42)) && m.Get(0x10) == 42, "set and read back brightness");
+            // dimcheck: two reads and nothing else, and only claims what the readings show
+            wire.Clear(); hdr = true; string d = m.DimCheck();
+            Ok(wire.SequenceEqual(new[] { BitConverter.ToString(Packets.VendorGet(0x53)), BitConverter.ToString(Packets.Get(0x10)) }), "dimcheck sends only its two reads");
+            Ok(d.Contains(" on\r\n") && d.Contains("(42)") && d.Contains("cannot tell them apart") && !d.Contains("not the cause: it would"), "dimcheck in HDR, SDR brightness 42: undecided");
+            Ok(Text.DimCheck(true, 100).Contains("is not the cause: it would") && Text.DimCheck(true, 99).Contains("cannot tell them apart"), "dimcheck in HDR, SDR brightness 100: HDR fault ruled out");
+            hdr = false; d = m.DimCheck(); Ok(d.Contains(" off\r\n") && d.Contains("sees the signal as SDR") && !d.Contains("cause"), "dimcheck in SDR");
             failReads = 2; Ok(m.Get(0x10) == 42, "failed reads are retried");
             failReads = 99; Ok(Error(delegate { m.Get(0x10); }).Contains("NVIDIA driver could not read"), "a lasting failure is reported"); failReads = 0;
             writes = 0; m.StartApcs(); Ok(writes == 1 && wire.Last() == BitConverter.ToString(Packets.VendorSet(0x80, 2)), "APCS is sent once");

@@ -1,6 +1,6 @@
 """Build a patched FO48U F08 image. EXPERIMENTAL: emulator-tested only, never run on a monitor.
 
-  python tools/patch_f08.py IN.bin OUT.bin [--only ddcci_brightness,prompt,asc,sleepapcs,hdr_brightness_restore]
+  python tools/patch_f08.py IN.bin OUT.bin [--only ddcci_brightness,prompt,asc,sleepapcs,hdr_brightness_restore,dimming_restore]
          [--asc-minutes 10,20,30] [--asc-floor 30]
 
 ddcci_brightness        DDC/CI VCP 10h reads and writes the HDR brightness while HDR is active (stock: always SDR)
@@ -8,6 +8,7 @@ prompt                  no "please turn off the power" prompt when the last-run 
 asc                     gentler static-image dimming: later steps, SDR uses the milder HDR curve, brightness floor
 sleepapcs               when the monitor goes to sleep after losing the signal and APCS is due, run APCS first, then sleep
 hdr_brightness_restore  when the picture goes back to HDR, set the HDR brightness (stock: stays at the SDR one)
+dimming_restore         end static-image dimming when the picture moves, even with a message on screen (stock: stays dimmed)
 """
 import argparse, hashlib
 LAST = 0xFEFF     # no F05, F06 or F08 bank has code above this address, so the chip may not run code there
@@ -65,6 +66,11 @@ def patches(minutes, floor):
             '128de1'                        # the stock tail call
             '12297a' '500a'                 # main picture not HDR -> leave the brightness alone
             '90d13b' 'e0' 'ff' '7e00' '022a04' '22'),
+    ],
+    'dimming_restore': [
+        # the picture moved after 5 minutes or more: stock jumps over "set the user's brightness" if a menu page or message is
+        # on screen (D35C:D35D not 0), but still restarts the timer, so nothing ends the dimming later. Never jump.
+        (0x0D, 0xC3B0, '701d', '0000'),
     ]}
 
 def apply(img, groups, minutes=(10, 20, 30), floor=30, log=None):
@@ -82,7 +88,7 @@ def apply(img, groups, minutes=(10, 20, 30), floor=30, log=None):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('input'); p.add_argument('output')
-    p.add_argument('--only', default='ddcci_brightness,prompt,asc,sleepapcs,hdr_brightness_restore', help='default: all')
+    p.add_argument('--only', default='ddcci_brightness,prompt,asc,sleepapcs,hdr_brightness_restore,dimming_restore', help='default: all')
     p.add_argument('--asc-minutes', default='10,20,30'); p.add_argument('--asc-floor', type=int, default=30)
     a = p.parse_args()
     d = open(a.input, 'rb').read()

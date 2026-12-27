@@ -4,7 +4,7 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from emu51 import Emu
 from patch_f08 import apply
 stock=open(sys.argv[1],'rb').read()
-only=apply(stock,['hdr_brightness_restore']);every=apply(stock,['ddcci_brightness','prompt','asc','sleepapcs','hdr_brightness_restore'])
+only=apply(stock,['hdr_brightness_restore']);every=apply(stock,['ddcci_brightness','prompt','asc','sleepapcs','hdr_brightness_restore','dimming_restore'])
 # signal kinds as (type, transfer function) in D7ED / D7EF; the firmware works out the picture mode in D7F3 from these
 SDR={'none':(0,0),'info says SDR':(1,0)}
 KINDS={'HDR10':(1,2),'type 2':(2,2),'HLG':(3,3),'type 3 PQ':(3,2),'type 4':(4,2)}
