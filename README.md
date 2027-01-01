@@ -84,7 +84,7 @@ Opening the menu restores the brightness first, so it does not cause the second 
 
 #### Turning HDR off and on in Windows
 
-On one FO48U with stock F08, HDR brightness 100 and SDR brightness 50, turning HDR off and on in Windows leaves the picture too dark after enough tries, but not every time. Opening the menu brings it back. It has not got stuck since the SDR brightness was set to 100. That points to the first fault, because the second does not depend on the SDR brightness.
+On one FO48U with stock F08, HDR brightness 100 and SDR brightness 50, turning HDR off and on in Windows leaves the picture too dark after enough tries, but not every time. Opening the menu brings it back. It did not get stuck while the SDR brightness was set to 100. That points to the first fault, because the second does not depend on the SDR brightness.
 
 The emulator shows why it only happens sometimes. The monitor sets up the picture and learns that the signal is HDR in two separate steps, in either order:
 
