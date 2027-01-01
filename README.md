@@ -13,8 +13,7 @@ Unofficial work on the Gigabyte AORUS FO48U monitor, in three parts:
 
 | Part | Tested on a real FO48U | Tested in the emulator |
 |---|---|---|
-| Utility: reading status, brightness, contrast, volume | Yes, on one monitor with an AMD card. Not on NVIDIA | Status replies |
-| Utility: `dimcheck` | No | Yes: both reads return the right values on stock F08 and change nothing |
+| Utility: reading status, brightness, contrast, volume | Yes, on one monitor with an AMD card. Not on NVIDIA | Status, brightness and HDR state replies |
 | Utility: changing brightness, contrast, volume | No | Only the packet bytes were checked |
 | Utility: starting APCS / AOCS | No | Yes: the stock firmware accepts the command and queues the cycle |
 | Firmware patches | **No** | Yes |
@@ -47,7 +46,6 @@ fo48uctl status                 panel hours, APCS/AOCS run counts and due flags,
 fo48uctl brightness [0-100]     show or set; also contrast, volume
 fo48uctl get HH                 read a standard DDC/CI code (hex)
 fo48uctl vget HH                read a vendor E0 subcommand (hex)
-fo48uctl dimcheck               when HDR looks too dark: show the readings that narrow down the cause
 fo48uctl apcs | aocs            start a cycle (asks first)
 fo48uctl packet ...             print the bytes of a command without sending it
 ```
@@ -64,27 +62,39 @@ On stock firmware, brightness set over DDC/CI while in HDR is lost when the menu
 | `prompt` | The "Please turn off the power for panel protection" message also appears if the stored last-run hour is ahead of the hour counter, because the subtraction wraps around | Message appears only after a real 36 hours without APCS |
 | `asc` | After 5 / 10 minutes, dims to 50% / 30% of your setting in SDR, or 70% / 50% in HDR. Screensaver at 15 minutes | Steps at 10 / 20 minutes, screensaver at 30. SDR uses the milder 70% / 50%. Never dims below 30, or below your own setting if that is lower |
 | `sleepapcs` | A due APCS runs only when you press the power button. On signal loss the monitor sleeps and leaves it pending | On signal loss, a due APCS runs first, then the monitor sleeps |
-| `hdr_brightness_restore` | If the picture drops from HDR to SDR and back without a full signal restart, the panel stays at the SDR brightness until the menu opens | The HDR brightness is set again when HDR returns |
+| `hdr_brightness_restore` | If the monitor sets up the picture before it knows the signal is HDR, the panel stays at the SDR brightness until the menu opens. Turning HDR off and on in Windows can trigger it | The HDR brightness is set as soon as the monitor switches to HDR |
 | `dimming_restore` | If a message is on screen when a dimmed still picture starts to move, the picture stays dimmed until the menu opens | The brightness is restored as soon as the picture moves |
 
 The `prompt` patch fixes one confirmed fault in the code. Whether it is the cause of the prompt some owners see straight after APCS has not been confirmed.
 
-Without the `hdr_brightness_restore` patch, a workaround is to set the SDR brightness to the same value as the HDR one. The fault is confirmed in the emulator, but not yet that it is what owners see as "HDR stuck at a lower brightness". See [HDR stuck too dark](#hdr-stuck-too-dark) for a second possible cause. After `hdr_brightness_restore`, a return to HDR also cancels any static-image dimming in progress, as a return to SDR does on stock firmware.
+Without the `hdr_brightness_restore` patch, a workaround is to set the SDR brightness to the same value as the HDR one. It has worked so far on the one monitor where it was tried. See [HDR stuck too dark](#hdr-stuck-too-dark). After `hdr_brightness_restore`, a return to HDR also cancels any static-image dimming in progress, as a return to SDR does on stock firmware.
 
 ### HDR stuck too dark
 
-Stock F08 has two faults that leave the picture too dark until the menu opens. Both are confirmed in the emulator, neither on a monitor:
+Stock F08 has two faults that leave the picture too dark until the menu opens. Both are confirmed in the emulator. The first also fits what was seen on a real monitor, described below:
 
 | Fault | Panel stays at | Fixed by |
 |---|---|---|
-| HDR drops to SDR and back without a full signal restart | the SDR brightness | `hdr_brightness_restore` |
+| The picture is set up before the monitor knows the signal is HDR | the SDR brightness | `hdr_brightness_restore` |
 | Static-image dimming does not end. If a menu page or message is on screen when a still picture starts to move, the firmware restarts its timer but does not restore the brightness | 70% or 50% of the HDR brightness (stock) | `dimming_restore` |
 
 Opening the menu restores the brightness first, so it does not cause the second fault. The 36-hour "turn off the power" message, the power-off message and the signal banner can. How often either fault happens in normal use is not known.
 
 `dimming_restore` changes two bytes: they skipped the restore while anything was on screen. Dimming itself is unchanged. The dimming check runs only from the main loop, which waits while APCS or AOCS runs, so the patch cannot send a brightness to the panel during a cycle.
 
-`fo48uctl dimcheck` reads whether the monitor is in HDR, and the SDR brightness. It changes nothing. To tell the two apart, set the SDR brightness to 100: the first fault can then no longer darken the picture, so if it still gets stuck, that fault is not the cause.
+#### Turning HDR off and on in Windows
+
+On one FO48U with stock F08, HDR brightness 100 and SDR brightness 50, turning HDR off and on in Windows leaves the picture too dark after enough tries, but not every time. Opening the menu brings it back. It has not got stuck since the SDR brightness was set to 100. That points to the first fault, because the second does not depend on the SDR brightness.
+
+The emulator shows why it only happens sometimes. The monitor sets up the picture and learns that the signal is HDR in two separate steps, in either order:
+
+| What happens when HDR comes back | Stock F08 | With `hdr_brightness_restore` |
+|---|---|---|
+| The monitor knows it is HDR before it sets up the picture | HDR brightness | HDR brightness |
+| It finds out afterwards | Stuck at the SDR brightness | HDR brightness |
+| The signal never drops, only the information changes | Stuck at the SDR brightness | HDR brightness |
+
+In 800 random timings, including repeated drop-outs, stock got stuck in all 238 cases of the last two kinds and in no others. The patched firmware never did. The timing of the real signal has not been measured, and the patch itself has not been tried on a monitor.
 
 ### Effects of `sleepapcs`
 
@@ -165,6 +175,7 @@ python tools/test_patches.py F08.bin                             # ddcci_brightn
 python tools/test_sleep_apcs.py F08.bin                          # sleepapcs
 python tools/test_sleep_wake.py F08.bin                          # sleepapcs, through the real power code: sleep, wake
 python tools/test_hdr_brightness_restore.py F08.bin              # hdr_brightness_restore
+python tools/test_hdr_switch.py F08.bin                          # hdr_brightness_restore, turning HDR off and on at 300 random timings
 python tools/test_image.py F08.bin patched.bin                   # static checks of a patched image
 python tools/test_utility.py F08.bin dist/fo48uctl.exe           # utility packets
 python tools/test_dimming_restore.py F08.bin                     # dimming_restore
@@ -198,6 +209,9 @@ Realtek scaler with banked 8051 code: 31 banks of 64 KiB, where file offset = ba
 | `D8F9` | power state: high half current, low half requested (1 off, 2 on, 3 sleep) |
 | `12:7BEF` / `12:8566` | standard DDC/CI set / get |
 | `0C:539D` | vendor E0 commands |
+| `07:8D45` / `04:B522` | signal state machine / picture set-up steps |
+| `0F:ED5E` | brightness at picture set-up: HDR value only if the picture is already known to be HDR |
+| `04:E4A6` | periodic HDR check, leads to `13:8190` (HDR settings, no brightness on stock) or `13:782B` (SDR settings and brightness) |
 | `0D:C236` | static-image dimming |
 | `0D:CA0B` | minute tick: hour counter, 4-hour and 1500-hour checks |
 | `13:64A9` | 36-hour prompt |

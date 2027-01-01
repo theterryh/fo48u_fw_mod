@@ -27,7 +27,7 @@ for fl,s80,s82 in((1,1,0),(2,0,1),(3,1,1)):
 e=run(pkt('apcs'),x);assert (e.x[0xD12D],e.x[0xD35E],e.saved)==(1,0x1E,1)
 e=run(pkt('aocs'),x);assert (e.x[0xD12D],e.x[0xD35E],e.saved)==(2,0x1F,1)
 assert pkt('set','10','50').hex()=='6e5184031000329a'
-# dimcheck: E0 53 must agree with the firmware's own HDR test (0D:FACB), 10h must be the SDR value even in HDR, and neither may change a setting
+# reading the HDR state and the brightness: E0 53 must agree with the firmware's own HDR test (0D:FACB), 10h must be the SDR value even in HDR, and neither may change a setting
 g53,g10=pkt('vget','53'),pkt('get','10')
 def reads(p,x,at):
     e=Emu(img);e.x.update(x);e.reply=None;e.saved=0;e.bl=0
@@ -45,5 +45,5 @@ for name,t,c in(('SDR',0,0),('SDR with metadata',1,0),('HDR10',1,2),('HDR10, oth
     y={0xD7ED:t,0xD7EF:c};e=Emu(img);e.x.update(y);e.call(0x0D,0xFACB);h=reads(g53,y,(0x0C,0x539D))
     assert h==e.C==(1 if 'HDR' in name else 0),name
     for sdr in(0,40,100):assert reads(g10,y|{0xD127:sdr,0xD13B:90},(0x12,0x8566))==sdr
-print('dimcheck reads ok')
+print('HDR state and brightness reads ok')
 print('ALL PASSED')
